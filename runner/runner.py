@@ -46,9 +46,15 @@ def run_test(test):
     if test_output == result.stdout:
         write_to_log(f"TEST {test['test_id'] } SUCCESS")
         print(f"TEST {test['test_id'] } SUCCESS")
+        return "SUCCESS"
     else:
         write_to_log(f"TEST {test['test_id']} FAILURE")
         print(f"TEST {test['test_id']} FAILURE")
-
+        return "FAILURE"
+results = {
+    "test_results": {}
+}
 for test in test_config['test_cases']:
-    run_test(test)
+    results["test_results"][test["test_id"]] = run_test(test)
+with open(f"{test_output_path}/result.json","w") as f:
+    json.dump(results,f,indent=4)

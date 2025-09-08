@@ -1,5 +1,6 @@
 import docker
 import os
+import sys
 import shutil
 import json
 
@@ -63,6 +64,11 @@ def generate_reference_output(test_id):
             if os.path.exists(dest):
                 os.remove(dest)
             shutil.copy(source,dest)
+def run_tests(test_id):
+    for sub_id in os.listdir(f"code/{test_id}"):
+        if sub_id == "reference":
+            continue
+        run_test(test_id, sub_id)
 def run_test(test_id,sub_id):
     test_dir = f"code/{test_id}/{sub_id}"
     test_src = f"{test_dir}/src"
@@ -71,5 +77,20 @@ def run_test(test_id,sub_id):
     job_config_path = f"{test_dir}/job_config.json"
     create_job_config(job_config_path)
     run_test_container(test_src, test_config_path, test_output, job_config_path)
-generate_reference_output('bingo_java')
+    with open(f"{test_output}/result.json","r") as f:
+        return json.dump(f)
+if len(sys.argv) != 3:
+    print("python novatest.py <test|gen_ref> <test_id>")
+    sys.exit()
+command = sys.argv[1]
+test_id = sys.argv[2]
+# Runs all tests for specified ID from code/<test_id>/
+if command == "test":
+    run_tests(test_id)
+# Generates output files for reference implementation and copies them into the respective tests folder
+# This is useful to generate the expected output for your test cases by using the reference implementation
+elif command == "gen_ref":
+    generate_reference_output(test_id)
+else:
+    print("Invalid command")
 # run_test_container("src","test_config","test_output","job_config.json")
