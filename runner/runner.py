@@ -3,18 +3,24 @@ import shutil
 import sys
 import json
 import subprocess
+import threading
+import selectors
+import time
+from tqdm import tqdm
+
 # setup everything
-job_config_path = sys.argv[1]
-with open(job_config_path,"r") as f:
-    job_config = json.load(f)
-test_config_path = job_config['test_config_path']
-with open(test_config_path + '/test_config.json',"r") as f:
-    test_config = json.load(f)
-global_env = test_config['global_env'] | job_config['global_env']
-test_output_path = job_config['test_output_path']
-# if os.path.exists(test_output_path):
-#     shutil.rmtree(test_output_path)
-# os.mkdir(test_output_path)
+if __name__ == "__main__":
+    job_config_path = sys.argv[1]
+    with open(job_config_path,"r") as f:
+        job_config = json.load(f)
+    test_config_path = job_config['test_config_path']
+    with open(test_config_path + '/test_config.json',"r") as f:
+        test_config = json.load(f)
+    global_env = test_config['global_env'] | job_config['global_env']
+    test_output_path = job_config['test_output_path']
+    # if os.path.exists(test_output_path):
+    #     shutil.rmtree(test_output_path)
+    # os.mkdir(test_output_path)
 
 def get_test_file(test_id, type):
     input_path = f"{test_config_path}/{test_id}.{type}"
@@ -29,7 +35,14 @@ def inject_env(txt):
     while '{' in txt:
         txt = txt.format(**global_env)
     return txt
+def compare_io(a,b):
+    return a.strip() == b.strip()
 def run_test(test):
+    if 'mode' not in test or test['mode'] == "general":
+        return run_general_test(test)
+    elif test['mode'] == "drag_race":
+        return run_drag_race_test(test)
+def run_general_test(test):
     print(f"running test {test['test_name']}")
     command = inject_env(test['command']).split(" ")
     test_input = get_test_file(test['test_id'],'input')
@@ -43,7 +56,7 @@ def run_test(test):
     with open(f"{test_output_path}/{test['test_id']}.output","w") as f:
         f.write(result.stdout)
     test_output = get_test_file(test['test_id'],'output')
-    if test_output == result.stdout:
+    if compare_io(test_output, result.stdout):
         write_to_log(f"TEST {test['test_id'] } SUCCESS")
         print(f"TEST {test['test_id'] } SUCCESS")
         return "SUCCESS"
@@ -51,10 +64,85 @@ def run_test(test):
         write_to_log(f"TEST {test['test_id']} FAILURE")
         print(f"TEST {test['test_id']} FAILURE")
         return "FAILURE"
-results = {
-    "test_results": {}
-}
-for test in test_config['test_cases']:
-    results["test_results"][test["test_id"]] = run_test(test)
-with open(f"{test_output_path}/result.json","w") as f:
-    json.dump(results,f,indent=4)
+bytes_written = 0
+bytes_received = 0
+def feeder_thread(proc_stdin, data, count):
+    global bytes_written
+    write_amnt = len(data)
+    for _ in range(count):
+        proc_stdin.write(data)
+        proc_stdin.flush()
+        bytes_written += write_amnt
+    proc_stdin.close()
+def counter_thread(proc_stdout):
+    global bytes_received
+    while True:
+        chunk = proc_stdout.read(8192)
+        if not chunk:
+            break
+        bytes_received += len(chunk)
+def run_drag_race_test(test):
+    global bytes_written
+    global bytes_received
+    print(f"running drag test {test['test_name']}")
+    command = inject_env(test['command']).split(" ")
+    test_input = get_test_file(test['test_id'],'input').encode('utf-8')
+    proc = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        bufsize=0
+    )
+    bytes_written = 0
+    bytes_received = 0
+    t_feed = threading.Thread(target=feeder_thread, args=(proc.stdin, test_input, test['repeat_amount'],), daemon=True)
+    t_cntr = threading.Thread(target=counter_thread, args=(proc.stdout,), daemon=True)
+    t_cntr.start()
+    start = time.perf_counter()
+    t_feed.start()
+    t_feed.join()
+    t_cntr.join(timeout=test['timeout'])
+    # sel = selectors.DefaultSelector()
+    # sel.register(proc.stdout, selectors.EVENT_READ, data='stdout')
+    # sel.register(proc.stdin, selectors.EVENT_READ, data='stdin')
+    # start = time.perf_counter()
+    # for _ in tqdm(range(test['repeat_amount'])):
+    #     proc.stdin.write(test_input)
+    # proc.stdin.close()
+    # read_bytes = 0
+    # for line in proc.stdout:
+    #     print(line)
+    # while True:
+    #     events = sel.select(timeout=0.1)
+    #     if not events:
+    #         if proc.poll() is not None:
+    #             break
+    #         continue
+    #     for key, _ in events:
+    #         if key.data == "stdout":
+    #             read = os.read(key.fileobj)
+    #             print(read)
+    #             read_bytes += len(read)
+    elapsed = time.perf_counter() - start
+    # print(elapsed)
+    # print(bytes_written)
+    # print(bytes_received)
+    # print(len(get_test_file(test['test_id'],'output')) * test['repeat_amount'])
+    valid_test = len(get_test_file(test['test_id'],'output')) * test['repeat_amount'] == bytes_received
+    if valid_test:
+        return elapsed
+    else:
+        return "INVALID TEST"
+if __name__ == "__main__":
+    results = {
+        "test_results": {}
+    }
+    passed_previous = True
+    for test in test_config['test_cases']:
+        if ('pass_previous' not in test or test['pass_previous'] == False) or (test['pass_previous'] and passed_previous):
+            test_result = run_test(test)
+            results["test_results"][test["test_id"]] = test_result
+        if ('mode' not in test or test['mode'] == "general") and test_result != "SUCCESS":
+            passed_previous = False
+    with open(f"{test_output_path}/result.json","w") as f:
+        json.dump(results,f,indent=4)

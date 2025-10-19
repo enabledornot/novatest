@@ -13,4 +13,8 @@ RUN java -version && javac --version
 
 WORKDIR /runner
 COPY runner/ /runner/
+
+RUN ls /runner
+RUN python3 -m pip install -r /runner/requirements.txt
+
 CMD ["python3", "/runner/runner.py", "/job_config.json"]

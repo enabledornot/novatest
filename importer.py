@@ -1,0 +1,86 @@
+import sys
+import zipfile
+import re
+import shutil
+import os
+
+def regex_parse_title(title):
+    pattern = r"^(?P<keyword>.+?) Submission_(?P<username>[a-zA-Z0-9]+)_attempt_(?P<timestamp>\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2})\.txt$"
+    match = re.match(pattern,title)
+    if match:
+        return {
+            "drop_name": match.group("keyword"),
+            "username": match.group("username"),
+            "timestamp": match.group("timestamp")
+        }
+def parse_submission_contents(txt):
+    in_files = False
+    last_file = None
+    user_files = {}
+    for line in txt.split('\n'):
+        if line == "":
+            continue
+        if line == "Files:":
+            in_files = True
+        elif in_files:
+            if last_file:
+                user_files[last_file] = line[11:]
+                last_file = None
+            else:
+                last_file = line[20:]
+    return user_files
+def get_main_file(file):
+    last_class = None
+    try:
+        for line in file.read().decode('utf-8').split('\n'):
+            split = line.rstrip().lstrip().split(" ")
+            if len(split) > 2:
+                if 'class' in split:
+                    last_class = split[split.index('class')+1].replace('{','')
+            if len(split) > 3:
+                if split[0] == "public" and split[1] == 'static' and split[2] == 'void':
+                    return last_class
+    except:
+        return
+def find_main_files(zip_ref, student_files):
+    for file in student_files:
+        zip_path = student_files[file]
+        with zip_ref.open(zip_path) as file:
+            if main_file := get_main_file(file):
+                return main_file + '.java', zip_path
+    return None, None
+def setup_code_path(test_id,sub_id):
+    path = "code"
+    for new in [f"/{test_id}",f"/{sub_id}","/src"]:
+        path += new
+        if not os.path.exists(path):
+            os.mkdir(path)
+def extract_from_zip(zip_ref,zip_path,dest):
+    with zip_ref.open(zip_path) as src, open(dest,'wb') as tar:
+        shutil.copyfileobj(src,tar)
+def extract_java_files(zip_ref,student_files,src_folder):
+    for student_file in student_files:
+        if student_file.endswith('.java'):
+            extract_from_zip(zip_ref,student_files[student_file],f"{src_folder}/{student_file}")
+def extract_zip(zip_name,test_id):
+    with zipfile.ZipFile(zip_name) as zip_ref:
+        for name in zip_ref.namelist():
+            if title_metadata := regex_parse_title(name):
+                sub_id = title_metadata['username']
+                with zip_ref.open(name) as file:
+                    content = file.read().decode('utf-8')
+                student_files = parse_submission_contents(content)
+                new_name, zip_path = find_main_files(zip_ref, student_files)
+                setup_code_path(test_id, sub_id)
+                if new_name:
+                    src_folder = f"code/{test_id}/{sub_id}/src"
+                    extract_from_zip(zip_ref,zip_path,f"{src_folder}/{new_name}")
+                    extract_java_files(zip_ref,student_files,src_folder)
+                else:
+                    print(f"student {sub_id} no main java file found")
+
+command = sys.argv[1]
+test_id = sys.argv[2]
+file = sys.argv[3]
+
+extract_zip(file, test_id)
