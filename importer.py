@@ -17,9 +17,15 @@ def parse_submission_contents(txt):
     in_files = False
     last_file = None
     user_files = {}
+    name = ""
+    date = ""
     for line in txt.split('\n'):
         if line == "":
             continue
+        if line.startswith("Name: "):
+            name = line[6:]
+        if line.startswith("Date Submitted: "):
+            date = line[16:]
         if line == "Files:":
             in_files = True
         elif in_files:
@@ -28,7 +34,11 @@ def parse_submission_contents(txt):
                 last_file = None
             else:
                 last_file = line[20:]
-    return user_files
+    extra_tags = {
+        "student name": name,
+        "submission date": date
+    }
+    return user_files, extra_tags
 def get_main_file(file):
     last_class = None
     try:
@@ -42,45 +52,77 @@ def get_main_file(file):
                     return last_class
     except:
         return
-def find_main_files(zip_ref, student_files):
-    for file in student_files:
-        zip_path = student_files[file]
-        with zip_ref.open(zip_path) as file:
-            if main_file := get_main_file(file):
-                return main_file + '.java', zip_path
-    return None, None
-def setup_code_path(test_id,sub_id):
-    path = "code"
-    for new in [f"/{test_id}",f"/{sub_id}","/src"]:
-        path += new
+def get_main_file_c(file):
+    last_class = None
+    try:
+        for line in file.read().decode('utf-8').split('\n'):
+            split = line.rstrip().lstrip().split(" ")
+            if len(split) >= 2:
+                if split[0] == 'int' and split[1].startswith('main('):
+                    return 'program'
+    except:
+        return
+def find_main_files(zip_ref, student_files,extract_mode):
+    if extract_mode == "java":
+        for file in student_files:
+            zip_path = student_files[file]
+            with zip_ref.open(zip_path) as file:
+                if main_file := get_main_file(file):
+                    return main_file + '.java', zip_path
+        return None, None
+    elif extract_mode == "c":
+        for file in student_files:
+            zip_path = student_files[file]
+            with zip_ref.open(zip_path) as file:
+                if main_file := get_main_file_c(file):
+                    return main_file + '.c', zip_path
+        return None, None
+    else:
+        print(f"invalid extract mode {extract_mode}")
+def setup_directory(full_path):
+    split_path = full_path.split('/')
+    path = split_path[0]
+    for new in split_path[1:]:
+        path += '/' + new
         if not os.path.exists(path):
             os.mkdir(path)
+# def setup_code_path(test_id,sub_id,extra_tags):
+#     path = "code"
+#     for new in [f"/{test_id}",f"/{sub_id}","/src"]:
+#         path += new
+#         if not os.path.exists(path):
+#             os.mkdir(path)
+#     full_path = f"code/{test_id}/{sub_id}"
 def extract_from_zip(zip_ref,zip_path,dest):
     with zip_ref.open(zip_path) as src, open(dest,'wb') as tar:
         shutil.copyfileobj(src,tar)
-def extract_java_files(zip_ref,student_files,src_folder):
+def extract_program_files(zip_ref,student_files,src_folder,extract_ext,blocked_paths = []):
     for student_file in student_files:
-        if student_file.endswith('.java'):
+        if student_file.endswith(extract_ext) and student_files[student_file] not in blocked_paths:
             extract_from_zip(zip_ref,student_files[student_file],f"{src_folder}/{student_file}")
-def extract_zip(zip_name,test_id):
+def extract_zip(zip_name,test_id,group_name,extract_mode):
     with zipfile.ZipFile(zip_name) as zip_ref:
         for name in zip_ref.namelist():
             if title_metadata := regex_parse_title(name):
                 sub_id = title_metadata['username']
                 with zip_ref.open(name) as file:
                     content = file.read().decode('utf-8')
-                student_files = parse_submission_contents(content)
-                new_name, zip_path = find_main_files(zip_ref, student_files)
-                setup_code_path(test_id, sub_id)
+                student_files, extra_tags = parse_submission_contents(content)
+                new_name, zip_path = find_main_files(zip_ref, student_files,extract_mode)
+                student_dir = f"code/{test_id}/{group_name}/{sub_id}"
+                src_folder = f"{student_dir}/src"
+                setup_directory(src_folder)
                 if new_name:
-                    src_folder = f"code/{test_id}/{sub_id}/src"
                     extract_from_zip(zip_ref,zip_path,f"{src_folder}/{new_name}")
-                    extract_java_files(zip_ref,student_files,src_folder)
+                    extract_program_files(zip_ref,student_files,src_folder,'.'+extract_mode,blocked_paths=[zip_path])
                 else:
-                    print(f"student {sub_id} no main java file found")
+                    print(f"student {sub_id} no main {extract_mode} file found")
 
 command = sys.argv[1]
 test_id = sys.argv[2]
 file = sys.argv[3]
+extract_mode = sys.argv[4]
+group_name = "_".join(file.split("/")[-1].split("_")[2:5])
 
-extract_zip(file, test_id)
+
+extract_zip(file, test_id, group_name, extract_mode)
