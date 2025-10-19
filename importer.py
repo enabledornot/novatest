@@ -3,6 +3,7 @@ import zipfile
 import re
 import shutil
 import os
+import json
 
 def regex_parse_title(title):
     pattern = r"^(?P<keyword>.+?) Submission_(?P<username>[a-zA-Z0-9]+)_attempt_(?P<timestamp>\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2})\.txt$"
@@ -23,7 +24,7 @@ def parse_submission_contents(txt):
         if line == "":
             continue
         if line.startswith("Name: "):
-            name = line[6:]
+            name = " ".join(line[6:].split(' ')[:-1])
         if line.startswith("Date Submitted: "):
             date = line[16:]
         if line == "Files:":
@@ -100,6 +101,9 @@ def extract_program_files(zip_ref,student_files,src_folder,extract_ext,blocked_p
     for student_file in student_files:
         if student_file.endswith(extract_ext) and student_files[student_file] not in blocked_paths:
             extract_from_zip(zip_ref,student_files[student_file],f"{src_folder}/{student_file}")
+def save_extra_tags(student_dir, extra_tags):
+    with open(f"{student_dir}/tags.json","w") as f:
+        json.dump(extra_tags,f,indent=4)
 def extract_zip(zip_name,test_id,group_name,extract_mode):
     with zipfile.ZipFile(zip_name) as zip_ref:
         for name in zip_ref.namelist():
@@ -112,6 +116,7 @@ def extract_zip(zip_name,test_id,group_name,extract_mode):
                 student_dir = f"code/{test_id}/{group_name}/{sub_id}"
                 src_folder = f"{student_dir}/src"
                 setup_directory(src_folder)
+                save_extra_tags(student_dir, extra_tags)
                 if new_name:
                     extract_from_zip(zip_ref,zip_path,f"{src_folder}/{new_name}")
                     extract_program_files(zip_ref,student_files,src_folder,'.'+extract_mode,blocked_paths=[zip_path])
