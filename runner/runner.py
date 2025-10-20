@@ -9,15 +9,15 @@ import time
 from tqdm import tqdm
 
 # setup everything
-if __name__ == "__main__":
-    job_config_path = sys.argv[1]
-    with open(job_config_path,"r") as f:
-        job_config = json.load(f)
-    test_config_path = job_config['test_config_path']
-    with open(test_config_path + '/test_config.json',"r") as f:
-        test_config = json.load(f)
-    global_env = test_config['global_env'] | job_config['global_env']
-    test_output_path = job_config['test_output_path']
+# if __name__ == "__main__":
+#     job_config_path = sys.argv[1]
+#     with open(job_config_path,"r") as f:
+#         job_config = json.load(f)
+#     test_config_path = job_config['test_config_path']
+#     with open(test_config_path + '/test_config.json',"r") as f:
+#         test_config = json.load(f)
+#     global_env = test_config['global_env'] | job_config['global_env']
+#     test_output_path = job_config['test_output_path']
     # if os.path.exists(test_output_path):
     #     shutil.rmtree(test_output_path)
     # os.mkdir(test_output_path)
@@ -42,6 +42,9 @@ def run_test(test):
         return run_general_test(test)
     elif test['mode'] == "drag_race":
         return run_drag_race_test(test)
+def run_command(command):
+    command = inject_env(command).split(" ")
+    subprocess.run(command)
 def run_general_test(test):
     print(f"running test {test['test_name']}")
     command = inject_env(test['command']).split(" ")
@@ -59,11 +62,11 @@ def run_general_test(test):
     if compare_io(test_output, result.stdout):
         write_to_log(f"TEST {test['test_id'] } SUCCESS")
         print(f"TEST {test['test_id'] } SUCCESS")
-        return "SUCCESS"
+        return test['success_value']
     else:
         write_to_log(f"TEST {test['test_id']} FAILURE")
         print(f"TEST {test['test_id']} FAILURE")
-        return "FAILURE"
+        return test['fail_value']
 bytes_written = 0
 bytes_received = 0
 def feeder_thread(proc_stdin, data, count):
@@ -134,15 +137,39 @@ def run_drag_race_test(test):
     else:
         return "INVALID TEST"
 if __name__ == "__main__":
+    job_config_path = sys.argv[1]
+    with open(job_config_path,"r") as f:
+        job_config = json.load(f)
+    test_config_path = job_config['test_config_path']
+    with open(test_config_path + '/test_config.json',"r") as f:
+        test_config = json.load(f)
+    global_env = test_config['global_env'] | job_config['global_env']
+    test_output_path = job_config['test_output_path']
+
+
     results = {
         "test_results": {}
     }
     passed_previous = True
-    for test in test_config['test_cases']:
+    if 'round_id' in job_config:
+        selected_round = test_config['test_rounds'][job_config['round_id']]
+        result_prefix = f"{job_config['round_id']}"
+    else:
+        selected_round = test_config
+        result_prefix = ""
+    if 'prerun_commands' in selected_round:
+        for command in selected_round['prerun_commands']:
+            run_command(command)
+    for test in selected_round['test_cases']:
+        if 'success_value' not in test:
+            test['success_value'] = "SUCCESS"
+        if 'fail_value' not in test:
+            test['fail_value'] = "FAIL"
         if ('pass_previous' not in test or test['pass_previous'] == False) or (test['pass_previous'] and passed_previous):
             test_result = run_test(test)
             results["test_results"][test["test_id"]] = test_result
-        if ('mode' not in test or test['mode'] == "general") and test_result != "SUCCESS":
+        if ('mode' not in test or test['mode'] == "general") and test_result != test['success_value']:
             passed_previous = False
-    with open(f"{test_output_path}/result.json","w") as f:
+    results['passed_all'] = passed_previous
+    with open(f"{test_output_path}/result{result_prefix}.json","w") as f:
         json.dump(results,f,indent=4)

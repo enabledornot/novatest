@@ -18,6 +18,20 @@ try:
     container.remove()
 except:
     pass
+def suffix_keys(dct, sfx):
+    return {key + sfx: value for key, value in dct.items()}
+def fetch_additional_tags(test_path):
+    adflag_path = f"{test_path}/tags.json"
+    if os.path.exists(adflag_path):
+        with open(adflag_path,"r") as f:
+            return json.load(f)
+    return {}
+def fetch_all_additional_tags(test_id, group_id):
+    submission_path = f"code/{test_id}/{group_id}"
+    df = pd.DataFrame()
+    for sub_id in os.listdir(submission_path):
+        df = pd.concat([df,pd.DataFrame([{"sub_id": sub_id, **fetch_additional_tags(f"{submission_path}/{sub_id}")}])])
+    return df
 def run_test_container(src, test_config, test_output, job_config):
     if os.path.exists(test_output):
         shutil.rmtree(test_output)
@@ -48,7 +62,7 @@ def run_test_container(src, test_config, test_output, job_config):
     container.wait()
     # print(container.logs().decode('utf-8'))
     container.remove()
-def create_job_config(path,filename,test_config_path="/test_config",test_output_path="/test_output"):
+def create_job_config(path,filename,test_config_path="/test_config",test_output_path="/test_output",round_id=None):
     config = {
         "global_env": {
             "sourcedir": "/source",
@@ -58,6 +72,8 @@ def create_job_config(path,filename,test_config_path="/test_config",test_output_
         "test_config_path": test_config_path,
         "test_output_path": test_output_path
     }
+    if round_id != None:
+        config['round_id'] = round_id
     with open(path,"w") as f:
         json.dump(config, f, indent=4)
 def generate_reference_output(test_id):
@@ -94,33 +110,71 @@ def print_results(results,tests,sub_id):
         print(f"{sub_id} passed {cnt_success}/{cnt_success + len(failed_tests)} tests {drag_results_string}")
     else:
         print(f"{sub_id} passed {cnt_success}/{cnt_success + len(failed_tests)} tests, failed {failed_tests} {drag_results_string}")
-def run_tests(test_id):
-    df = pd.DataFrame()
-    for sub_id in os.listdir(f"code/{test_id}"):
-        if sub_id == "reference":
-            continue
-        results = run_test(test_id, sub_id)
-        df = pd.concat([df,pd.DataFrame([{"sub_id": sub_id, **results['test_results']}])])
-    return df
-def find_java_filename(path):
-    for file in os.listdir(path):
-        if file.endswith('.java'):
-            return file[:-5]
-def run_test(test_id,sub_id):
-    test_dir = f"code/{test_id}/{sub_id}"
-    test_src = f"{test_dir}/src"
+def run_rounds(test_id, group_id):
     test_config_path = f"tests/{test_id}"
     with open(f"{test_config_path}/test_config.json","r") as f:
         test_config = json.load(f)
+    test_config['path'] = test_config_path
+    df_final = fetch_all_additional_tags(test_id,group_id)
+    failed_previous = set()
+    if 'test_cases' in test_config:
+        result = run_tests(test_id, group_id, test_config, failed_previous)
+        df = pd.merge(df, result, on='sub_id', how='outer')
+    if 'test_rounds' in test_config:
+        for round_id in range(len(test_config['test_rounds'])):
+            df = run_tests(test_id, group_id, test_config, failed_previous, round_id=round_id)
+            df_final = pd.merge(df_final, df, on='sub_id', how='outer')
+    return df_final
+def run_tests(test_id, group_id, test_config, failed_previous, round_id=None):
+    if round_id != None:
+        current_test = test_config['test_rounds'][round_id]
+    else:
+        current_test = test_config['test_cases']
+    if 'repeat_count' in current_test:
+        repeat = current_test['repeat_count']
+        repeat_sfx = "_{}"
+    else:
+        repeat = 1
+        repeat_sfx = ""
+    df_final = pd.DataFrame()
+    for i in range(repeat):
+        df = pd.DataFrame()
+        for sub_id in os.listdir(f"code/{test_id}/{group_id}"):
+            if sub_id in failed_previous and 'pass_previous' in current_test and current_test['pass_previous']:
+                continue
+            test_path = f"code/{test_id}/{group_id}/{sub_id}"
+            results = run_test(test_path, test_id,test_config,round_id=round_id)
+            additional_tags = fetch_additional_tags(test_path)
+            df = pd.concat([df,pd.DataFrame([{"sub_id": sub_id, **suffix_keys(results['test_results'],repeat_sfx.format(i))}])])
+            if not results['passed_all']:
+                failed_previous.add(sub_id)
+        if df_final.empty:
+            df_final = df
+        else:
+            df_final = pd.merge(df_final, df, on='sub_id',how='outer')
+    return df_final
+
+def find_program_filename(path, program_filename):
+    if program_filename == "_java":
+        for file in os.listdir(path):
+            if file.endswith('.java'):
+                return file[:-5]
+    else:
+        return program_filename
+def run_test(test_dir,test_id,test_config,round_id=None):
+    test_src = f"{test_dir}/src"
+    # test_config_path = f"tests/{test_id}"
+    # with open(f"{test_config_path}/test_config.json","r") as f:
+    #     test_config = json.load(f)
     test_output = f"{test_dir}/output"
     job_config_path = f"{test_dir}/job_config.json"
-    java_filename = find_java_filename(test_src)
-    if java_filename:
-        create_job_config(job_config_path,java_filename)
-        run_test_container(test_src, test_config_path, test_output, job_config_path)
-        with open(f"{test_output}/result.json","r") as f:
+    program_filename = find_program_filename(test_src, test_config['program_filename'])
+    if program_filename:
+        create_job_config(job_config_path,program_filename,round_id=round_id)
+        run_test_container(test_src, test_config['path'], test_output, job_config_path)
+        with open(f"{test_output}/result{round_id}.json","r") as f:
             results = json.load(f)
-        print_results(results['test_results'],test_config['test_cases'],sub_id)
+        # print_results(results['test_results'],test_config['test_cases'],sub_id)
         return results
     else:
         print(f"failed to find java filename on {test_id}")
@@ -129,16 +183,19 @@ if len(sys.argv) < 3:
     sys.exit()
 test_id = sys.argv[1]
 command = sys.argv[2]
-# Runs all tests for specified ID from code/<test_id>/
-if command == "test":
-    df = run_tests(test_id)
-    df.to_csv(f"test_{test_id}.csv", index=False)
-elif command == "testone":
-    run_test(test_id, sys.argv[3])
-# Generates output files for reference implementation and copies them into the respective tests folder
-# This is useful to generate the expected output for your test cases by using the reference implementation
-elif command == "gen_ref":
+if command == "gen_ref":
+    run_test(test_id, 'reference')
     generate_reference_output(test_id)
 else:
-    print("Invalid command")
-# run_test_container("src","test_config","test_output","job_config.json")
+    group_id = sys.argv[3]
+    # Runs all tests for specified ID from code/<test_id>/
+    if command == "test":
+        df = run_rounds(test_id,group_id)
+        df.to_csv(f"test_{test_id}_{group_id}.csv", index=False)
+    elif command == "testone":
+        run_test(test_id, sys.argv[4])
+    # Generates output files for reference implementation and copies them into the respective tests folder
+    # This is useful to generate the expected output for your test cases by using the reference implementation
+    else:
+        print("Invalid command")
+    # run_test_container("src","test_config","test_output","job_config.json")

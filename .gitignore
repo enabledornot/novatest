@@ -209,3 +209,4 @@ __marimo__/
 code/
 tests/
 import/
+*.csv
