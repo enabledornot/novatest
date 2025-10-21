@@ -24,12 +24,12 @@ def fetch_additional_tags(test_path):
     adflag_path = f"{test_path}/tags.json"
     if os.path.exists(adflag_path):
         with open(adflag_path,"r") as f:
-            return json.load(f)
+            return {key.replace(" ", "_"): value for key, value in json.load(f).items()}
     return {}
-def fetch_all_additional_tags(test_id, group_id):
+def fetch_all_additional_tags(test_id, group_id, sub_ids):
     submission_path = f"code/{test_id}/{group_id}"
     df = pd.DataFrame()
-    for sub_id in os.listdir(submission_path):
+    for sub_id in sub_ids:
         df = pd.concat([df,pd.DataFrame([{"sub_id": sub_id, **fetch_additional_tags(f"{submission_path}/{sub_id}")}])])
     return df
 def run_test_container(src, test_config, test_output, job_config):
@@ -110,22 +110,27 @@ def print_results(results,tests,sub_id):
         print(f"{sub_id} passed {cnt_success}/{cnt_success + len(failed_tests)} tests {drag_results_string}")
     else:
         print(f"{sub_id} passed {cnt_success}/{cnt_success + len(failed_tests)} tests, failed {failed_tests} {drag_results_string}")
-def run_rounds(test_id, group_id):
+def run_rounds(test_id, group_id, sub_ids = None):
     test_config_path = f"tests/{test_id}"
     with open(f"{test_config_path}/test_config.json","r") as f:
         test_config = json.load(f)
     test_config['path'] = test_config_path
-    df_final = fetch_all_additional_tags(test_id,group_id)
+    if sub_ids == None:
+        sub_ids = os.listdir(f"code/{test_id}/{group_id}")
+    df_final = fetch_all_additional_tags(test_id,group_id, sub_ids)
     failed_previous = set()
     if 'test_cases' in test_config:
-        result = run_tests(test_id, group_id, test_config, failed_previous)
-        df = pd.merge(df, result, on='sub_id', how='outer')
+        result = run_tests(test_id, group_id, test_config, sub_ids, failed_previous)
+        df_final = pd.merge(df_final, result, on='sub_id', how='outer')
     if 'test_rounds' in test_config:
         for round_id in range(len(test_config['test_rounds'])):
-            df = run_tests(test_id, group_id, test_config, failed_previous, round_id=round_id)
-            df_final = pd.merge(df_final, df, on='sub_id', how='outer')
+            df = run_tests(test_id, group_id, test_config, failed_previous, sub_ids, round_id=round_id)
+            if not df.empty:
+                df_final = pd.merge(df_final, df, on='sub_id', how='outer')
+    df_final.insert(0, 'group_id', group_id)
+    df_final.insert(0, 'test_id', test_id)
     return df_final
-def run_tests(test_id, group_id, test_config, failed_previous, round_id=None):
+def run_tests(test_id, group_id, test_config, failed_previous, sub_ids, round_id=None):
     if round_id != None:
         current_test = test_config['test_rounds'][round_id]
     else:
@@ -139,11 +144,11 @@ def run_tests(test_id, group_id, test_config, failed_previous, round_id=None):
     df_final = pd.DataFrame()
     for i in range(repeat):
         df = pd.DataFrame()
-        for sub_id in os.listdir(f"code/{test_id}/{group_id}"):
+        for sub_id in sub_ids:
             if sub_id in failed_previous and 'pass_previous' in current_test and current_test['pass_previous']:
                 continue
             test_path = f"code/{test_id}/{group_id}/{sub_id}"
-            results = run_test(test_path, test_id,test_config,round_id=round_id)
+            results = run_test(test_path,test_config,round_id=round_id)
             additional_tags = fetch_additional_tags(test_path)
             df = pd.concat([df,pd.DataFrame([{"sub_id": sub_id, **suffix_keys(results['test_results'],repeat_sfx.format(i))}])])
             if not results['passed_all']:
@@ -161,7 +166,7 @@ def find_program_filename(path, program_filename):
                 return file[:-5]
     else:
         return program_filename
-def run_test(test_dir,test_id,test_config,round_id=None):
+def run_test(test_dir,test_config,round_id=None):
     test_src = f"{test_dir}/src"
     # test_config_path = f"tests/{test_id}"
     # with open(f"{test_config_path}/test_config.json","r") as f:
@@ -190,10 +195,13 @@ else:
     group_id = sys.argv[3]
     # Runs all tests for specified ID from code/<test_id>/
     if command == "test":
-        df = run_rounds(test_id,group_id)
-        df.to_csv(f"test_{test_id}_{group_id}.csv", index=False)
-    elif command == "testone":
-        run_test(test_id, sys.argv[4])
+        if len(sys.argv) == 4:
+            df = run_rounds(test_id,group_id)
+            df.to_csv(f"test_{test_id}_{group_id}.csv", index=False)
+            print(df)
+        elif len(sys.argv) == 5:
+            df = run_rounds(test_id, group_id, [sys.argv[4]])
+            print(df)
     # Generates output files for reference implementation and copies them into the respective tests folder
     # This is useful to generate the expected output for your test cases by using the reference implementation
     else:

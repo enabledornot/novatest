@@ -6,7 +6,7 @@ import os
 import json
 
 def regex_parse_title(title):
-    pattern = r"^(?P<keyword>.+?) Submission_(?P<username>[a-zA-Z0-9]+)_attempt_(?P<timestamp>\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2})\.txt$"
+    pattern = r"^(?P<keyword>.+?)(?: Submission)?(?P<username>[a-zA-Z0-9]+)_attempt_(?P<timestamp>\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2})\.txt$"
     match = re.match(pattern,title)
     if match:
         return {
@@ -102,6 +102,7 @@ def extract_program_files(zip_ref,student_files,src_folder,extract_ext,blocked_p
         if student_file.endswith(extract_ext) and student_files[student_file] not in blocked_paths:
             extract_from_zip(zip_ref,student_files[student_file],f"{src_folder}/{student_file}")
 def save_extra_tags(student_dir, extra_tags):
+    extra_tags['notes'] = ''
     with open(f"{student_dir}/tags.json","w") as f:
         json.dump(extra_tags,f,indent=4)
 def extract_zip(zip_name,test_id,group_name,extract_mode):
