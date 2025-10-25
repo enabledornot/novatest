@@ -131,6 +131,10 @@ def run_drag_race_test(test):
     # print(bytes_written)
     # print(bytes_received)
     # print(len(get_test_file(test['test_id'],'output')) * test['repeat_amount'])
+    # print(test['test_id'])
+    # print(bytes_written)
+    # print(bytes_received)
+    # print(len(get_test_file(test['test_id'],'output')))
     valid_test = len(get_test_file(test['test_id'],'output')) * test['repeat_amount'] == bytes_received
     if valid_test:
         return elapsed

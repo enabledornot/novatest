@@ -1,9 +1,17 @@
 from docxtpl import DocxTemplate
 import sys
 import pandas as pd
+import numpy as np
 import os
 import shutil
 import statistics
+
+def to_dct(row):
+    new_data = {}
+    for (key, value) in row.to_dict().items():
+        if pd.notna(value):
+            new_data[key] = value
+    return new_data
 
 csv_path = sys.argv[1]
 template_name = sys.argv[2]
@@ -21,5 +29,6 @@ if os.path.exists(output_dir):
 os.mkdir(output_dir)
 for _, grade_data in grade_datas.iterrows():
     doc = DocxTemplate(f"templates/{template_name}.docx")
-    doc.render(grade_data.to_dict()| {'sum': sum, 'avg': statistics.mean})
-    doc.save(f"{output_dir}/{grade_data['sub_id']}.docx")
+    dct_data = to_dct(grade_data)
+    doc.render(dct_data| {'sum': sum, 'avg': statistics.mean})
+    doc.save(f"{output_dir}/{grade_data['sub_id']} ({grade_data['student_name']}).docx")

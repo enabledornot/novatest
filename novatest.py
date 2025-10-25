@@ -4,6 +4,8 @@ import sys
 import shutil
 import json
 import pandas as pd
+import random
+from tqdm import tqdm
 
 client = docker.from_env()
 client.images.build(
@@ -130,11 +132,18 @@ def run_rounds(test_id, group_id, sub_ids = None):
     df_final.insert(0, 'group_id', group_id)
     df_final.insert(0, 'test_id', test_id)
     return df_final
+def randomize(sub_ids, current_test):
+    if 'repeat_random' in current_test and current_test['repeat_random']:
+        return random.sample(sub_ids, len(sub_ids))
+    else:
+        return sub_ids
 def run_tests(test_id, group_id, test_config, failed_previous, sub_ids, round_id=None):
     if round_id != None:
         current_test = test_config['test_rounds'][round_id]
     else:
         current_test = test_config['test_cases']
+    if 'enabled' in current_test and not current_test['enabled']:
+        return pd.DataFrame()
     if 'repeat_count' in current_test:
         repeat = current_test['repeat_count']
         repeat_sfx = "_{}"
@@ -142,9 +151,9 @@ def run_tests(test_id, group_id, test_config, failed_previous, sub_ids, round_id
         repeat = 1
         repeat_sfx = ""
     df_final = pd.DataFrame()
-    for i in range(repeat):
+    for i in tqdm(range(repeat)):
         df = pd.DataFrame()
-        for sub_id in sub_ids:
+        for sub_id in randomize(sub_ids, current_test):
             if sub_id in failed_previous and 'pass_previous' in current_test and current_test['pass_previous']:
                 continue
             test_path = f"code/{test_id}/{group_id}/{sub_id}"

@@ -100,11 +100,20 @@ def extract_from_zip(zip_ref,zip_path,dest):
 def extract_program_files(zip_ref,student_files,src_folder,extract_ext,blocked_paths = []):
     for student_file in student_files:
         if student_file.endswith(extract_ext) and student_files[student_file] not in blocked_paths:
-            extract_from_zip(zip_ref,student_files[student_file],f"{src_folder}/{student_file}")
+            newpath = f"{src_folder}/{student_file}"
+            if not os.path.exists(newpath):
+                extract_from_zip(zip_ref,student_files[student_file],newpath)
 def save_extra_tags(student_dir, extra_tags):
+    tags_path = f"{student_dir}/tags.json"
+    if os.path.exists(tags_path):
+        with open(tags_path, "r") as f:
+            existing_tags = json.load(f)
+    else:
+        existing_tags = {}
+    extra_tags = {}
     extra_tags['notes'] = ''
     with open(f"{student_dir}/tags.json","w") as f:
-        json.dump(extra_tags,f,indent=4)
+        json.dump(extra_tags | existing_tags,f,indent=4)
 def extract_zip(zip_name,test_id,group_name,extract_mode):
     with zipfile.ZipFile(zip_name) as zip_ref:
         for name in zip_ref.namelist():
