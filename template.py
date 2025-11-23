@@ -13,6 +13,8 @@ def to_dct(row):
             new_data[key] = value
     return new_data
 
+# python template.py {CSV name} {template name (no ext)}
+
 csv_path = sys.argv[1]
 template_name = sys.argv[2]
 grade_datas = pd.read_csv(csv_path)

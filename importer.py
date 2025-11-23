@@ -63,6 +63,14 @@ def get_main_file_c(file):
                     return 'program'
     except:
         return
+def get_main_file_python(file):
+    last_class = None
+    try:
+        source = file.read()
+        compile(source, 'program.py', "exec")
+        return 'program'
+    except:
+        return
 def find_main_files(zip_ref, student_files,extract_mode):
     if extract_mode == "java":
         for file in student_files:
@@ -77,6 +85,13 @@ def find_main_files(zip_ref, student_files,extract_mode):
             with zip_ref.open(zip_path) as file:
                 if main_file := get_main_file_c(file):
                     return main_file + '.c', zip_path
+        return None, None
+    elif extract_mode == "python":
+        for file in student_files:
+            zip_path = student_files[file]
+            with zip_ref.open(zip_path) as file:
+                if main_file := get_main_file_python(file):
+                    return main_file + '.py', zip_path
         return None, None
     else:
         print(f"invalid extract mode {extract_mode}")
@@ -110,11 +125,9 @@ def save_extra_tags(student_dir, extra_tags):
             existing_tags = json.load(f)
     else:
         existing_tags = {}
-    extra_tags = {}
-    extra_tags['notes'] = ''
     with open(f"{student_dir}/tags.json","w") as f:
         json.dump(extra_tags | existing_tags,f,indent=4)
-def extract_zip(zip_name,test_id,group_name,extract_mode):
+def extract_zip(zip_name,test_id,group_name,extract_mode,test_config):
     with zipfile.ZipFile(zip_name) as zip_ref:
         for name in zip_ref.namelist():
             if title_metadata := regex_parse_title(name):
@@ -126,18 +139,25 @@ def extract_zip(zip_name,test_id,group_name,extract_mode):
                 student_dir = f"code/{test_id}/{group_name}/{sub_id}"
                 src_folder = f"{student_dir}/src"
                 setup_directory(src_folder)
+                if 'importer_tags' in test_config:
+                    for tag in test_config['importer_tags']:
+                        extra_tags[tag] = test_config['importer_tags'][tag]
                 save_extra_tags(student_dir, extra_tags)
                 if new_name:
                     extract_from_zip(zip_ref,zip_path,f"{src_folder}/{new_name}")
                     extract_program_files(zip_ref,student_files,src_folder,'.'+extract_mode,blocked_paths=[zip_path])
                 else:
                     print(f"student {sub_id} no main {extract_mode} file found")
-
+# python importer.py import {test_id} {zip path} {java | c | python}
 command = sys.argv[1]
 test_id = sys.argv[2]
 file = sys.argv[3]
 extract_mode = sys.argv[4]
 group_name = "_".join(file.split("/")[-1].split("_")[2:5])
+if os.path.exists("tests/{test_id}/test_config.json"):
+    with open(f"tests/{test_id}/test_config.json") as f:
+        test_config = json.load(f)
+else:
+    test_config = {}
 
-
-extract_zip(file, test_id, group_name, extract_mode)
+extract_zip(file, test_id, group_name, extract_mode, test_config)

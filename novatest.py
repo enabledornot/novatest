@@ -35,8 +35,8 @@ def fetch_all_additional_tags(test_id, group_id, sub_ids):
         df = pd.concat([df,pd.DataFrame([{"sub_id": sub_id, **fetch_additional_tags(f"{submission_path}/{sub_id}")}])])
     return df
 def run_test_container(src, test_config, test_output, job_config):
-    if os.path.exists(test_output):
-        shutil.rmtree(test_output)
+    # if os.path.exists(test_output):
+    #     shutil.rmtree(test_output)
     container = client.containers.run(
         image="novatest",
         volumes={
@@ -125,8 +125,10 @@ def run_rounds(test_id, group_id, sub_ids = None):
         result = run_tests(test_id, group_id, test_config, sub_ids, failed_previous)
         df_final = pd.merge(df_final, result, on='sub_id', how='outer')
     if 'test_rounds' in test_config:
+        print("-----------------------------------------------------------------------------")
         for round_id in range(len(test_config['test_rounds'])):
             df = run_tests(test_id, group_id, test_config, failed_previous, sub_ids, round_id=round_id)
+            print("-----------------------------------------------------------------------------")
             if not df.empty:
                 df_final = pd.merge(df_final, df, on='sub_id', how='outer')
     df_final.insert(0, 'group_id', group_id)
@@ -151,14 +153,23 @@ def run_tests(test_id, group_id, test_config, failed_previous, sub_ids, round_id
         repeat = 1
         repeat_sfx = ""
     df_final = pd.DataFrame()
-    for i in tqdm(range(repeat)):
+    for i in range(repeat):
+        if i > 0:
+            print("-----------------------------------------------------------------------------")
         df = pd.DataFrame()
         for sub_id in randomize(sub_ids, current_test):
             if sub_id in failed_previous and 'pass_previous' in current_test and current_test['pass_previous']:
                 continue
+            print(f"running {current_test['round_name']} on {sub_id}")
             test_path = f"code/{test_id}/{group_id}/{sub_id}"
             results = run_test(test_path,test_config,round_id=round_id)
-            additional_tags = fetch_additional_tags(test_path)
+            # perform replacement
+            for test_case in current_test['test_cases']:
+                if test_case['test_id'] in results['test_results']:
+                    if results['test_results'][test_case['test_id']] in test_case['replace']:
+                        results['test_results'][test_case['test_id']] = test_case['replace'][results['test_results'][test_case['test_id']]]
+            # end
+            # additional_tags = fetch_additional_tags(test_path)
             df = pd.concat([df,pd.DataFrame([{"sub_id": sub_id, **suffix_keys(results['test_results'],repeat_sfx.format(i))}])])
             if not results['passed_all']:
                 failed_previous.add(sub_id)
@@ -166,6 +177,14 @@ def run_tests(test_id, group_id, test_config, failed_previous, sub_ids, round_id
             df_final = df
         else:
             df_final = pd.merge(df_final, df, on='sub_id',how='outer')
+    if 'mean_values' in current_test:
+        for mean_column in current_test['mean_values']:
+            print(df_final)
+            cols = df_final.filter(regex=rf'^{mean_column}_\d+$').columns
+            df_final[cols] = df_final[cols].apply(pd.to_numeric, errors='coerce')
+            print(cols)
+            print(df_final[cols])
+            df_final[f"{mean_column}_mean"] = df_final[cols].mean(axis=1)
     return df_final
 
 def find_program_filename(path, program_filename):
@@ -197,9 +216,12 @@ if len(sys.argv) < 3:
     sys.exit()
 test_id = sys.argv[1]
 command = sys.argv[2]
+# command: python novatest.py {test_id} gen_ref
 if command == "gen_ref":
-    run_test(test_id, 'reference')
-    generate_reference_output(test_id)
+    run_rounds(test_id,'reference',['reference'])
+    # generate_reference_output(test_id)
+# command: python novatest.py {test_id} test {group_id}
+# command: python novatest.py {test_id} test {group_id} {sub_id}
 else:
     group_id = sys.argv[3]
     # Runs all tests for specified ID from code/<test_id>/
@@ -210,7 +232,7 @@ else:
             print(df)
         elif len(sys.argv) == 5:
             df = run_rounds(test_id, group_id, [sys.argv[4]])
-            print(df)
+            print(df.loc[0])
     # Generates output files for reference implementation and copies them into the respective tests folder
     # This is useful to generate the expected output for your test cases by using the reference implementation
     else:

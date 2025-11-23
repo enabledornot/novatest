@@ -28,9 +28,9 @@ def get_test_file(test_id, type):
         with open(input_path,"r") as f:
             return f.read()
     return ''
-def write_to_log(logtext):
-    with open(f"{test_output_path}/result.log","a") as f:
-        f.write(f"{logtext}\n")
+# def write_to_log(logtext):
+#     with open(f"{test_output_path}/result.log","a") as f:
+#         f.write(f"{logtext}\n")
 def inject_env(txt):
     while '{' in txt:
         txt = txt.format(**global_env)
@@ -60,11 +60,11 @@ def run_general_test(test):
         f.write(result.stdout)
     test_output = get_test_file(test['test_id'],'output')
     if compare_io(test_output, result.stdout):
-        write_to_log(f"TEST {test['test_id'] } SUCCESS")
+        # write_to_log(f"TEST {test['test_id'] } SUCCESS")
         print(f"TEST {test['test_id'] } SUCCESS")
         return test['success_value']
     else:
-        write_to_log(f"TEST {test['test_id']} FAILURE")
+        # write_to_log(f"TEST {test['test_id']} FAILURE")
         print(f"TEST {test['test_id']} FAILURE")
         return test['fail_value']
 bytes_written = 0
@@ -139,7 +139,7 @@ def run_drag_race_test(test):
     if valid_test:
         return elapsed
     else:
-        return "INVALID TEST"
+        return f"INVALID TEST"
 if __name__ == "__main__":
     job_config_path = sys.argv[1]
     with open(job_config_path,"r") as f:
