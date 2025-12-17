@@ -233,6 +233,7 @@ else:
         elif len(sys.argv) == 5:
             df = run_rounds(test_id, group_id, [sys.argv[4]])
             print(df.loc[0])
+            df.to_csv(f"test_{test_id}_{group_id}_{sys.argv[4]}.csv")
     # Generates output files for reference implementation and copies them into the respective tests folder
     # This is useful to generate the expected output for your test cases by using the reference implementation
     else:
