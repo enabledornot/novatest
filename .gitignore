@@ -212,3 +212,4 @@ import/
 templates/
 generated_templates/
 *.csv
+*.xlsx

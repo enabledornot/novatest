@@ -42,6 +42,8 @@ def run_test(test):
         return run_general_test(test)
     elif test['mode'] == "drag_race":
         return run_drag_race_test(test)
+    elif test['mode'] == "passout":
+        return run_passout_test(test)
 def run_command(command):
     command = inject_env(command).split(" ")
     subprocess.run(command)
@@ -67,6 +69,23 @@ def run_general_test(test):
         # write_to_log(f"TEST {test['test_id']} FAILURE")
         print(f"TEST {test['test_id']} FAILURE")
         return test['fail_value']
+def run_passout_test(test):
+    print(f"running test {test['test_name']}")
+    command = inject_env(test['command']).split(" ")
+    test_input = get_test_file(test['test_id'],'input')
+    result = subprocess.run(
+        command,
+        input=test_input,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True
+    )
+    test_output_file_path = f"{test_output_path}/{test['test_id']}.output"
+    with open(test_output_file_path,"w") as f:
+        f.write(result.stdout)
+    with open(test_output_file_path, "r") as f:
+        test_output = f.read().replace("\n","")
+    return test_output
 bytes_written = 0
 bytes_received = 0
 def feeder_thread(proc_stdin, data, count):
@@ -149,7 +168,9 @@ if __name__ == "__main__":
         test_config = json.load(f)
     global_env = test_config['global_env'] | job_config['global_env']
     test_output_path = job_config['test_output_path']
-
+    if 'init_cmds' in test_config:
+        for command in test_config['init_cmds']:
+            run_command(command)
 
     results = {
         "test_results": {}

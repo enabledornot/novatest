@@ -118,6 +118,11 @@ def extract_program_files(zip_ref,student_files,src_folder,extract_ext,blocked_p
             newpath = f"{src_folder}/{student_file}"
             if not os.path.exists(newpath):
                 extract_from_zip(zip_ref,student_files[student_file],newpath)
+def extract_all_files(zip_ref,student_files,student_folder):
+    for student_file in student_files:
+        newpath = f"{student_folder}/{student_file}"
+        if not os.path.exists(newpath):
+            extract_from_zip(zip_ref, student_files[student_file],newpath)
 def save_extra_tags(student_dir, extra_tags):
     tags_path = f"{student_dir}/tags.json"
     if os.path.exists(tags_path):
@@ -135,20 +140,30 @@ def extract_zip(zip_name,test_id,group_name,extract_mode,test_config):
                 with zip_ref.open(name) as file:
                     content = file.read().decode('utf-8')
                 student_files, extra_tags = parse_submission_contents(content)
-                new_name, zip_path = find_main_files(zip_ref, student_files,extract_mode)
-                student_dir = f"code/{test_id}/{group_name}/{sub_id}"
-                src_folder = f"{student_dir}/src"
-                setup_directory(src_folder)
-                if 'importer_tags' in test_config:
-                    for tag in test_config['importer_tags']:
-                        extra_tags[tag] = test_config['importer_tags'][tag]
-                save_extra_tags(student_dir, extra_tags)
-                if new_name:
-                    extract_from_zip(zip_ref,zip_path,f"{src_folder}/{new_name}")
-                    extract_program_files(zip_ref,student_files,src_folder,'.'+extract_mode,blocked_paths=[zip_path])
+                if extract_mode != "all_files":
+                    new_name, zip_path = find_main_files(zip_ref, student_files,extract_mode)
+                    student_dir = f"code/{test_id}/{group_name}/{sub_id}"
+                    src_folder = f"{student_dir}/src"
+                    setup_directory(src_folder)
+                    if 'importer_tags' in test_config:
+                        for tag in test_config['importer_tags']:
+                            extra_tags[tag] = test_config['importer_tags'][tag]
+                    save_extra_tags(student_dir, extra_tags)
+                    if new_name:
+                        extract_from_zip(zip_ref,zip_path,f"{src_folder}/{new_name}")
+                        extract_program_files(zip_ref,student_files,src_folder,'.'+extract_mode,blocked_paths=[zip_path])
+                    else:
+                        print(f"student {sub_id} no main {extract_mode} file found")
                 else:
-                    print(f"student {sub_id} no main {extract_mode} file found")
-# python importer.py import {test_id} {zip path} {java | c | python}
+                    student_dir = f"code/{test_id}/{group_name}/{sub_id}"
+                    src_folder = f"{student_dir}/src"
+                    setup_directory(src_folder)
+                    if 'importer_tags' in test_config:
+                        for tag in test_config['importer_tags']:
+                            extra_tags[tag] = test_config['importer_tags'][tag]
+                    save_extra_tags(student_dir, extra_tags)
+                    extract_all_files(zip_ref, student_files, student_dir)
+# python importer.py import {test_id} {zip path} {java | c | python | all_files}
 command = sys.argv[1]
 test_id = sys.argv[2]
 file = sys.argv[3]

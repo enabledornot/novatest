@@ -62,7 +62,7 @@ def run_test_container(src, test_config, test_output, job_config):
         detach=True
     )
     container.wait()
-    # print(container.logs().decode('utf-8'))
+    print(container.logs().decode('utf-8'))
     container.remove()
 def create_job_config(path,filename,test_config_path="/test_config",test_output_path="/test_output",round_id=None):
     config = {
@@ -122,7 +122,7 @@ def run_rounds(test_id, group_id, sub_ids = None):
     df_final = fetch_all_additional_tags(test_id,group_id, sub_ids)
     failed_previous = set()
     if 'test_cases' in test_config:
-        result = run_tests(test_id, group_id, test_config, sub_ids, failed_previous)
+        result = run_tests(test_id, group_id, test_config, failed_previous, sub_ids)
         df_final = pd.merge(df_final, result, on='sub_id', how='outer')
     if 'test_rounds' in test_config:
         print("-----------------------------------------------------------------------------")
@@ -160,15 +160,22 @@ def run_tests(test_id, group_id, test_config, failed_previous, sub_ids, round_id
         for sub_id in randomize(sub_ids, current_test):
             if sub_id in failed_previous and 'pass_previous' in current_test and current_test['pass_previous']:
                 continue
-            print(f"running {current_test['round_name']} on {sub_id}")
+            if 'round_name' in current_test:
+                print(f"running {current_test['round_name']} on {sub_id}")
+            else:
+                print(f"running tests on {sub_id}")
             test_path = f"code/{test_id}/{group_id}/{sub_id}"
             results = run_test(test_path,test_config,round_id=round_id)
             # perform replacement
-            for test_case in current_test['test_cases']:
-                if test_case['test_id'] in results['test_results']:
-                    if results['test_results'][test_case['test_id']] in test_case['replace']:
-                        results['test_results'][test_case['test_id']] = test_case['replace'][results['test_results'][test_case['test_id']]]
-            # end
+            if 'test_cases' in current_test:
+                for test_case in current_test['test_cases']:
+                    if test_case['test_id'] in results['test_results']:
+                        if results['test_results'][test_case['test_id']] in test_case['replace']:
+                            results['test_results'][test_case['test_id']] = test_case['replace'][results['test_results'][test_case['test_id']]]
+            else:
+                pass
+                # STUB 
+                # end
             # additional_tags = fetch_additional_tags(test_path)
             df = pd.concat([df,pd.DataFrame([{"sub_id": sub_id, **suffix_keys(results['test_results'],repeat_sfx.format(i))}])])
             if not results['passed_all']:
@@ -205,7 +212,11 @@ def run_test(test_dir,test_config,round_id=None):
     if program_filename:
         create_job_config(job_config_path,program_filename,round_id=round_id)
         run_test_container(test_src, test_config['path'], test_output, job_config_path)
-        with open(f"{test_output}/result{round_id}.json","r") as f:
+        if round_id:
+            fpath = f"{test_output}/result{round_id}.json"
+        else:
+            fpath = f"{test_output}/result.json"
+        with open(fpath,"r") as f:
             results = json.load(f)
         # print_results(results['test_results'],test_config['test_cases'],sub_id)
         return results
