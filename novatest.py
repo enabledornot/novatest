@@ -212,7 +212,7 @@ def run_test(test_dir,test_config,round_id=None):
     if program_filename:
         create_job_config(job_config_path,program_filename,round_id=round_id)
         run_test_container(test_src, test_config['path'], test_output, job_config_path)
-        if round_id:
+        if round_id is not None:
             fpath = f"{test_output}/result{round_id}.json"
         else:
             fpath = f"{test_output}/result.json"
