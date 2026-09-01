@@ -47,7 +47,8 @@ pip install -r requirements.txt   # docker, pandas, tqdm, docxtpl, numpy
 Docker must be running. novatest rebuilds the `novatest` image from the
 repo's `Dockerfile` on every invocation (Debian bullseye-slim + `default-jdk`,
 `python3`/pip, `gcc`/build-essential — so `command` strings can invoke
-`javac`/`java`, `python3`, or `gcc`/a compiled binary).
+`javac`/`java`, `python3`, or `gcc`/a compiled binary), and stops/removes any
+leftover `novatest_instance` container from a previous run before starting.
 
 ## 3. CLI reference
 
@@ -71,7 +72,19 @@ python novatest.py {assignment_id} test {group_id} {sub_id}
   `code/{assignment_id}/{group_id}/`, writes
   `test_{assignment_id}_{group_id}.csv`.
 - `test {group_id} {sub_id}` grades one submission, writes
-  `test_{assignment_id}_{group_id}_{sub_id}.csv`.
+  `test_{assignment_id}_{group_id}_{sub_id}.csv`. **Inconsistency:** this CSV
+  is written without `index=False` (unlike the `test {group_id}` case above),
+  so it has a stray, unnamed pandas row-index column that the multi-submission
+  CSV doesn't.
+- If a submission's `program_filename` can't be resolved at all (only
+  possible with the `"_java"` sentinel, when no `.java` file exists in that
+  submission's `src/`), the run doesn't just print a warning and move on —
+  it prints `failed to find java filename on {assignment_id}` and then
+  **crashes the entire process** a moment later
+  (`TypeError: 'NoneType' object is not subscriptable`, in `run_tests`),
+  losing every remaining submission and round in that invocation, not just
+  the one submission with the missing file. Confirmed by running it against a
+  submission with no `.java` file present.
 
 ### `importer.py` — bulk-unzip a Blackboard submission export
 
@@ -98,10 +111,35 @@ layout.
   generated automatically inside its bulk-download zip.
 - `group_id` is derived from the zip's own filename (Blackboard names bulk
   downloads like `gradebook_CourseID_AssignmentName_timestamp.zip`):
-  `"_".join(zip_filename.split("_")[2:5])`.
+  `"_".join(zip_filename.split("_")[2:5])`, where `zip_filename` is the
+  **basename only** — the code strips a leading path with
+  `zip_path.split("/")[-1]` first. **This only recognizes `/` as a path
+  separator, never `\`.** On Windows, passing anything other than a bare
+  filename with no directory component — a relative path with backslashes,
+  or an absolute `C:\...` path — skips that stripping step, so the *whole
+  path* gets fed into the `_`-split instead of just the filename. If any
+  directory in that path happens to contain an underscore, this silently
+  computes the wrong `group_id` (verified: `C:\Users\instructor\My_Downloads\gb_download_CS101_HW3_....zip`
+  derives `"download_CS101_HW3"` instead of the intended group name) — no
+  error, submissions just land in an unexpected group folder. Safest usage:
+  `cd` into the directory holding the zip (or the `import/` folder) and pass
+  just the filename.
+- On re-import (running `importer.py` again over an updated export of the
+  same assignment), any `tags.json` that already exists for a submission
+  keeps its existing values over freshly re-parsed ones on a per-key basis
+  (`extra_tags | existing_tags` — the right-hand dict wins in a Python `|`
+  merge) — so hand-edited tags survive a re-import, but so does any
+  previously-parsed data that's since gone stale (e.g. an updated submission
+  timestamp won't overwrite an already-recorded one).
+- The `student name` tag is extracted by taking everything after `Name: ` on
+  that line and dropping the **last** space-separated token
+  (`" ".join(line[6:].split(' ')[:-1])`) — this assumes Blackboard's line
+  always ends with a trailing `(username)`-style token to discard. If a given
+  export's `Name:` line doesn't have one, this silently drops the real last
+  name instead.
 - Writes each submission to `code/{assignment_id}/{group_id}/{sub_id}/`, plus
   a `tags.json` with `student name`/`submission date` (and anything from
-  `importer_tags`, see §5.1 — currently non-functional, see §7 item 2).
+  `importer_tags`, see §5.1 — currently non-functional, see KNOWN_DEFECTS.md D5).
 - `extract_mode`:
   - `java` — finds the first attached file containing a `class` declaration
     followed by `public static void main`, renames it `{ClassName}.java`,
@@ -110,9 +148,11 @@ layout.
     renames it `program.c`, copies in all other `.c` files too.
   - `python` — finds the first attached file that `compile()`s cleanly,
     renames it `program.py`. (Companion `.py` files are not copied in — see
-    §7 item 3.)
+    KNOWN_DEFECTS.md D6.)
   - `all_files` — skips entry-point detection, dumps everything flat into
-    `code/{assignment_id}/{group_id}/{sub_id}/` (no `src/` subfolder).
+    `code/{assignment_id}/{group_id}/{sub_id}/` (no `src/` subfolder — though
+    an empty, unused `src/` still gets created alongside it as a harmless
+    side effect of shared setup code).
 
 ### `template.py` — render per-student grade reports
 
@@ -136,6 +176,7 @@ using the row's non-empty columns as template variables, plus `sum` and `avg`
 | `tests/{assignment_id}/{test_case_id}.output` | expected stdout fixture for one test case (not used by `passout` mode) |
 | `code/{assignment_id}/{group_id}/{sub_id}/src/` | a submission's source files |
 | `code/{assignment_id}/{group_id}/{sub_id}/tags.json` | optional per-submission metadata, merged into results (§5.6) |
+| `code/{assignment_id}/{group_id}/{sub_id}/job_config.json` | generated fresh by `novatest.py` before every round; mounted read-only into the container as `/job_config.json` |
 | `code/{assignment_id}/{group_id}/{sub_id}/output/` | where a run's `result*.json` and raw `*.output` files land |
 | `templates/{name}.docx` | a docxtpl template for `template.py` |
 | `generated_templates/{assignment_id}/{group_id}/{sub_id} ({student_name}).docx` | a rendered report |
@@ -155,7 +196,7 @@ are gitignored by default (real student data shouldn't be committed); see
 | `test_cases` | array of test case objects (§5.4) | no | the un-numbered "default" round, run first, before `test_rounds` — see the warning in §5.2, **this must be a bare array**, not a round object |
 | `test_rounds` | array of round objects (§5.3) | no | run in order after `test_cases`; each entry gets a numeric `round_id` starting at 0 |
 | `init_cmds` | array of command strings | no | run once, unconditionally, at the start of **every** container (i.e. every round, every submission) — see §6 |
-| `importer_tags` | object | no | intended to merge into every submission's `tags.json` on import — currently has no effect, see §7 item 2 |
+| `importer_tags` | object | no | intended to merge into every submission's `tags.json` on import — currently has no effect, see KNOWN_DEFECTS.md D5 |
 
 ### 5.2 ⚠ `test_cases` vs `test_rounds` — different shapes
 
@@ -189,7 +230,7 @@ name, and can't be gated on anything.
 | `pass_previous` | bool | `false` | skip a submission in **this round** if it failed any **earlier round** (tracked across the whole run via a `failed_previous` set) |
 | `repeat_count` | int | `1` | re-runs the whole round N times; result columns get `_0`, `_1`, … suffixes |
 | `repeat_random` | bool | `false` | shuffle the order submissions are graded in, once per repeat (order only — doesn't change what's tested) |
-| `mean_values` | array of string prefixes | — | for each prefix, averages the numeric `{prefix}_0.._N` columns (from `repeat_count`) into a new `{prefix}_mean` column |
+| `mean_values` | array of string prefixes | — | for each prefix, averages the numeric `{prefix}_0.._N` columns (from `repeat_count`) into a new `{prefix}_mean` column. **Needs `repeat_count` set to do anything** — without the `_0`/`_1`/… suffixes, the regex that finds columns to average matches nothing, so the `_mean` column is silently all-`NaN` rather than an error |
 | `prerun_commands` | array of command strings | — | run inside the container, once per submission, before this round's test cases (after `init_cmds`) |
 
 ### 5.4 Test case object
@@ -219,7 +260,7 @@ graded. Pass `{}` for a no-op.
 **This field is currently required, with no default, for every test case
 inside every `test_rounds` entry** — omitting it crashes the whole run with
 `KeyError: 'replace'` the moment that round's results load successfully (see
-§7 item 2). It's *not* needed on the top-level `test_cases` list, since that
+KNOWN_DEFECTS.md D4). It's *not* needed on the top-level `test_cases` list, since that
 code path is never reached there (§5.2 means `'test_cases' in current_test`
 is false for a bare array).
 
@@ -272,18 +313,29 @@ in `test_config.json`'s own `global_env`:
   per-record chunks; any student bug that leaks state between records (e.g.
   forgetting to reset a running total) tends to also fail this check, since
   output length drifts. Never affects `passed_previous`.
-- **`passout`** — runs `command` with the `.input` fixture and records the
-  raw (newline-stripped) stdout as the result value, with no comparison at
-  all — useful for capturing free-form output for manual review. Never
-  affects `passed_previous`.
+- **`passout`** — runs `command` with the `.input` fixture and records stdout
+  as the result value, with **every newline character removed** (not just
+  leading/trailing whitespace trimmed — `.replace("\n", "")`), so multi-line
+  output gets silently concatenated into one line with nothing between the
+  joined lines. No comparison at all — useful for capturing free-form output
+  for manual review. Never affects `passed_previous`.
 
 ## 8. Known issues
 
-| # | Status | Summary |
+Full defect log, with reproduction evidence for each: **[KNOWN_DEFECTS.md](KNOWN_DEFECTS.md)**.
+Quick index (`D#` refers to that file):
+
+| D# | Status | Summary |
 |---|---|---|
-| 1 | **Fixed** | Round 0 of `test_rounds` used to read the wrong result file (`if round_id:` treated `round_id=0` as "no round"), silently substituting stale data from whatever ran before it. Fixed in `run_test` (`novatest.py`) by changing the check to `if round_id is not None:`. Confirmed both broken and fixed by running `docs/EXAMPLE.md`'s example: before the fix the CSV had a duplicated `smoke_x`/`smoke_y` pair instead of real `basic`/`negative`/`whitespace`/`empty_line` columns; after, the columns and values are correct. |
-| 2 | Open | `importer_tags` has no effect: the config-existence check in `importer.py` is a literal, un-interpolated string (`"tests/{test_id}/test_config.json"`, missing an `f` prefix), so it never matches a real path. |
-| 3 | Open | Python `extract_mode` in `importer.py` only ever extracts the single auto-detected entrypoint file — companion `.py` files aren't copied in, because the extraction extension is `.python` instead of `.py`. |
-| 4 | Open | `replace` (§5.5) is required with no default for any test case inside `test_rounds` — omitting it crashes with `KeyError: 'replace'`. Before issue #1 was fixed, round 0 never actually reached this code path, so it was accidentally shielded; now every round reaches it equally. |
-| 5 | Open, minor | A "no program filename found" error message in `novatest.py` prints the wrong (CLI-global) assignment id rather than identifying which submission failed — doesn't crash, just an unhelpful message. |
-| 6 | By design, not a bug | Commands are split with `str.split(" ")` — no quoting/escaping, so any path or argument containing a space breaks. Keep paths and args space-free. |
+| D1 | **Fixed** | Round 0 of `test_rounds` used to read the wrong result file, silently substituting stale data from whatever ran before it. |
+| D2 | Open | `program_filename: "_java"` finding no `.java` file crashes the entire run, not just that submission — and the crash's own diagnostic names the wrong assignment id. |
+| D3 | Open | `importer.py`'s `group_id` derivation breaks on Windows-style paths (only `/` is treated as a separator). |
+| D4 | Open | `replace` (§5.5) is required with no default for any test case inside `test_rounds` — omitting it crashes with `KeyError: 'replace'`. |
+| D5 | Open | `importer_tags` has no effect (a missing `f` prefix breaks the config-existence check in `importer.py`). |
+| D6 | Open | Python `extract_mode` in `importer.py` only ever extracts the single auto-detected entrypoint file, never companion `.py` files. |
+| D7 | Open, minor | The single-submission CSV (`test {group_id} {sub_id}`) is missing `index=False`, unlike the multi-submission CSV. |
+| D8 | Open, minor | `mean_values` without `repeat_count` silently produces an all-`NaN` column instead of erroring. |
+
+Plus a few things that are working as coded rather than defects (no command
+quoting, `passout`'s newline-joining, the Blackboard name-parsing assumption)
+— see the bottom of `KNOWN_DEFECTS.md`.
