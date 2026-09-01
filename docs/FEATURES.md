@@ -73,7 +73,7 @@ python novatest.py {assignment_id} test {group_id} {sub_id}
 - `test {group_id} {sub_id}` grades one submission, writes
   `test_{assignment_id}_{group_id}_{sub_id}.csv`.
 
-### `importer.py` — bulk-unzip an LMS submission export
+### `importer.py` — bulk-unzip a Blackboard submission export
 
 ```
 python importer.py import {assignment_id} {zip_path} {java|c|python|all_files}
@@ -81,11 +81,23 @@ python importer.py import {assignment_id} {zip_path} {java|c|python|all_files}
 
 (the literal `import` argument is read but never checked — anything works there.)
 
+**This parser is written specifically for Blackboard Learn's "Assignment File
+Download" bulk-export zip format** — the per-student `.txt` receipt layout
+(`Name:`/`Date Submitted:`/`Files:` fields), the
+`Keyword Submission<username>_attempt_<timestamp>.txt` filename pattern, and
+the `group_id`-from-zip-filename convention below are all Blackboard-specific
+conventions, not a generic LMS format. Pointing it at an export from Canvas,
+Moodle, Gradescope, etc. will not work without rewriting `regex_parse_title`/
+`parse_submission_contents` in `importer.py` for that platform's export
+layout.
+
 - Expects a zip containing one `.txt` "receipt" per student, named like
   `Keyword Submission<username>_attempt_<YYYY-MM-DD-HH-MM-SS>.txt`, whose body
   has `Name:`, `Date Submitted:`, and a `Files:` section pairing original
-  filenames to their in-zip paths.
-- `group_id` is derived from the zip's own filename:
+  filenames to their in-zip paths — this is Blackboard's own receipt format,
+  generated automatically inside its bulk-download zip.
+- `group_id` is derived from the zip's own filename (Blackboard names bulk
+  downloads like `gradebook_CourseID_AssignmentName_timestamp.zip`):
   `"_".join(zip_filename.split("_")[2:5])`.
 - Writes each submission to `code/{assignment_id}/{group_id}/{sub_id}/`, plus
   a `tags.json` with `student name`/`submission date` (and anything from
