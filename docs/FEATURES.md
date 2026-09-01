@@ -1,306 +1,277 @@
-# novatest — Feature Reference
+# novatest — Complete Reference
 
-Reverse-engineered from source (no prior docs existed beyond the one-line README).
-This describes behavior *as implemented*, including quirks and bugs, so an example
-project can be built that either exercises or deliberately routes around them.
+Everything novatest can do, and every setting `test_config.json` accepts.
+Reverse-engineered from source and verified by actually running the
+`sumlines` example (`docs/EXAMPLE.md`) end-to-end — this describes behavior
+*as implemented and observed*, not just as read. Where behavior was buggy,
+that's called out inline rather than assumed away.
 
-## 1. Pipeline overview
+Two distinct things share the name "test_id" in this tool — worth naming up
+front to avoid confusion throughout this doc:
+- the **assignment id** — the first CLI argument (`sumlines` in the example),
+  keys the `tests/{assignment_id}/` and `code/{assignment_id}/` directories.
+- a **test case id** — the `test_id` field inside a test case object (`basic`,
+  `negative`, ...), keys one `.input`/`.output` fixture pair and one entry in
+  the results dict.
+
+## 1. Pipeline
 
 ```
-import/*.zip  --[importer.py]-->  code/{test_id}/{group_id}/{sub_id}/src/*
+import/*.zip  --[importer.py]-->  code/{assignment_id}/{group_id}/{sub_id}/src/*
                                           |
-tests/{test_id}/test_config.json --[novatest.py]--> spins up one Docker
-tests/{test_id}/*.input, *.output         |          container per submission
+tests/{assignment_id}/test_config.json --[novatest.py]--> one Docker container
+tests/{assignment_id}/*.input, *.output   |                per (submission, round)
                                           v
-                              code/{test_id}/{group_id}/{sub_id}/output/
-                                    result.json / result{N}.json / *.output
+                        code/{assignment_id}/{group_id}/{sub_id}/output/
+                              result.json / result{round_id}.json / *.output
                                           |
-                                   [novatest.py CLI]
+                                  [novatest.py CLI]
                                           v
-                              test_{test_id}_{group_id}.csv
+                        test_{assignment_id}_{group_id}.csv
                                           |
                                     [template.py]
                                           v
-                     generated_templates/{test_id}/{group_id}/{sub}.docx
+              generated_templates/{assignment_id}/{group_id}/{sub_id}.docx
 ```
 
-`code/`, `tests/`, `import/`, `templates/`, `generated_templates/`, `*.csv` are all
-gitignored — real test content and student data never get committed.
+Each **round** of testing runs as its own, fresh Docker container per
+submission — `network_mode="none"` (no network access), submission `src/`
+mounted read-write, `tests/{assignment_id}/` mounted read-only. Nothing
+persists between container runs (including `/work` — see §6).
 
-## 2. Directory conventions
+## 2. Setup
+
+```
+pip install -r requirements.txt   # docker, pandas, tqdm, docxtpl, numpy
+```
+Docker must be running. novatest rebuilds the `novatest` image from the
+repo's `Dockerfile` on every invocation (Debian bullseye-slim + `default-jdk`,
+`python3`/pip, `gcc`/build-essential — so `command` strings can invoke
+`javac`/`java`, `python3`, or `gcc`/a compiled binary).
+
+## 3. CLI reference
+
+### `novatest.py` — run tests
+
+```
+python novatest.py {assignment_id} gen_ref
+python novatest.py {assignment_id} test {group_id}
+python novatest.py {assignment_id} test {group_id} {sub_id}
+```
+
+- `gen_ref` runs the full test config against a fixed location,
+  `code/{assignment_id}/reference/reference/` (`group_id` and `sub_id` are
+  both hardcoded to `"reference"`) — i.e. keep your answer key there. Doesn't
+  print or save a CSV; use it to sanity-check the test suite itself. (Note:
+  the `generate_reference_output()` function, which would copy the reference
+  run's output back into `tests/{assignment_id}/*.output` as fixtures, exists
+  in the source but is dead code — not called by this command. Fixtures must
+  be authored/copied by hand.)
+- `test {group_id}` grades every submission under
+  `code/{assignment_id}/{group_id}/`, writes
+  `test_{assignment_id}_{group_id}.csv`.
+- `test {group_id} {sub_id}` grades one submission, writes
+  `test_{assignment_id}_{group_id}_{sub_id}.csv`.
+
+### `importer.py` — bulk-unzip an LMS submission export
+
+```
+python importer.py import {assignment_id} {zip_path} {java|c|python|all_files}
+```
+
+(the literal `import` argument is read but never checked — anything works there.)
+
+- Expects a zip containing one `.txt` "receipt" per student, named like
+  `Keyword Submission<username>_attempt_<YYYY-MM-DD-HH-MM-SS>.txt`, whose body
+  has `Name:`, `Date Submitted:`, and a `Files:` section pairing original
+  filenames to their in-zip paths.
+- `group_id` is derived from the zip's own filename:
+  `"_".join(zip_filename.split("_")[2:5])`.
+- Writes each submission to `code/{assignment_id}/{group_id}/{sub_id}/`, plus
+  a `tags.json` with `student name`/`submission date` (and anything from
+  `importer_tags`, see §5.1 — currently non-functional, see §7 item 2).
+- `extract_mode`:
+  - `java` — finds the first attached file containing a `class` declaration
+    followed by `public static void main`, renames it `{ClassName}.java`,
+    copies in all other `.java` files too.
+  - `c` — finds the first attached file with a line starting `int main(`,
+    renames it `program.c`, copies in all other `.c` files too.
+  - `python` — finds the first attached file that `compile()`s cleanly,
+    renames it `program.py`. (Companion `.py` files are not copied in — see
+    §7 item 3.)
+  - `all_files` — skips entry-point detection, dumps everything flat into
+    `code/{assignment_id}/{group_id}/{sub_id}/` (no `src/` subfolder).
+
+### `template.py` — render per-student grade reports
+
+```
+python template.py {csv_path} {template_name}    # template_name has no extension
+```
+
+Reads a CSV produced by `novatest.py test`, and for every row renders
+`templates/{template_name}.docx` (a Jinja-templated Word doc, via `docxtpl`)
+using the row's non-empty columns as template variables, plus `sum` and `avg`
+(`statistics.mean`) available as callables inside the template. Requires a
+`student_name` column. Output:
+`generated_templates/{assignment_id}/{group_id}/{sub_id} ({student_name}).docx`.
+
+## 4. Directory conventions
 
 | Path | Purpose |
 |---|---|
-| `tests/{test_id}/test_config.json` | Test definition for a given assignment |
-| `tests/{test_id}/{sub_test_id}.input` | stdin fixture for one test case |
-| `tests/{test_id}/{sub_test_id}.output` | expected stdout fixture for one test case |
-| `tests/{test_id}/{sub_test_id}.tags.json`-like: `code/.../tags.json` | per-submission extra metadata |
-| `code/{test_id}/{group_id}/{sub_id}/src/` | a submission's source files (grading target) |
-| `code/{test_id}/{group_id}/{sub_id}/output/` | runner results land here (bind-mounted `/test_output`) |
-| `templates/{name}.docx` | docxtpl Jinja-in-Word template for grade reports |
-| `generated_templates/{test_id}/{group_id}/{sub_id} ({student_name}).docx` | rendered report |
+| `tests/{assignment_id}/test_config.json` | the test definition (§5) |
+| `tests/{assignment_id}/{test_case_id}.input` | stdin fixture for one test case |
+| `tests/{assignment_id}/{test_case_id}.output` | expected stdout fixture for one test case (not used by `passout` mode) |
+| `code/{assignment_id}/{group_id}/{sub_id}/src/` | a submission's source files |
+| `code/{assignment_id}/{group_id}/{sub_id}/tags.json` | optional per-submission metadata, merged into results (§5.6) |
+| `code/{assignment_id}/{group_id}/{sub_id}/output/` | where a run's `result*.json` and raw `*.output` files land |
+| `templates/{name}.docx` | a docxtpl template for `template.py` |
+| `generated_templates/{assignment_id}/{group_id}/{sub_id} ({student_name}).docx` | a rendered report |
 
-`reference` is a reserved `group_id`/`sub_id` used by `gen_ref` — a known-good
-solution lives at `code/{test_id}/reference/reference/src/`.
+`code/`, `tests/`, `import/`, `templates/`, `generated_templates/`, `*.csv`
+are gitignored by default (real student data shouldn't be committed); see
+`.gitignore` for the narrow exceptions carved out for the `sumlines` example.
 
-## 3. importer.py — bulk submission unzip
+## 5. `test_config.json` reference
 
-```
-python importer.py import {test_id} {zip_path} {java|c|python|all_files}
-```
+### 5.1 Top-level keys
 
-- `sys.argv[1]` ("import") is **read but never branched on** — any value works.
-- `group_id` is derived from the zip's filename: `"_".join(name.split("_")[2:5])`,
-  matching an LMS bulk-download naming convention.
-- The zip is expected to contain one `.txt` "receipt" per student, named like
-  `Keyword Submission<username>_attempt_<YYYY-MM-DD-HH-MM-SS>.txt`
-  (`regex_parse_title`), whose body has `Name:`, `Date Submitted:`, and a
-  `Files:` section pairing original filenames to in-zip paths
-  (`parse_submission_contents`).
-- Per submission, extra tags (`student name`, `submission date`, plus any
-  `importer_tags` from `test_config.json`) are written to
-  `code/{test_id}/{group_id}/{sub_id}/tags.json`. On re-import, **existing
-  tags.json values win** over freshly parsed ones (`extra_tags | existing_tags`),
-  so hand-edited tags survive re-runs.
-- **`extract_mode` behavior:**
-  - `java`: scans each attached file for a line containing `class` followed by
-    `public static void main`; the first file found wins, is renamed
-    `{ClassName}.java`, and all other `.java` files in the submission are also
-    copied in.
-  - `c`: scans for a line starting with `int main(`; entry file is renamed
-    `program.c`; other `.c` files are also copied in.
-  - `python`: tries `compile()` on each attached file and uses the first that
-    parses cleanly, renamed `program.py`.
-  - `all_files`: skips main-file detection entirely and dumps every attached
-    file flat into `code/{test_id}/{group_id}/{sub_id}/` (no `src/` subfolder).
+| Key | Type | Required | Notes |
+|---|---|---|---|
+| `global_env` | object | **yes** | base template variables (§6); merged *under* job-level env, so `sourcedir`/`workdir`/`filename` here get overridden |
+| `program_filename` | string | **yes** | a literal filename stem, or the sentinel `"_java"` to auto-detect the `.java` file present in a submission's `src/` regardless of its name |
+| `test_cases` | array of test case objects (§5.4) | no | the un-numbered "default" round, run first, before `test_rounds` — see the warning in §5.2, **this must be a bare array**, not a round object |
+| `test_rounds` | array of round objects (§5.3) | no | run in order after `test_cases`; each entry gets a numeric `round_id` starting at 0 |
+| `init_cmds` | array of command strings | no | run once, unconditionally, at the start of **every** container (i.e. every round, every submission) — see §6 |
+| `importer_tags` | object | no | intended to merge into every submission's `tags.json` on import — currently has no effect, see §7 item 2 |
 
-## 4. novatest.py — orchestrator
+### 5.2 ⚠ `test_cases` vs `test_rounds` — different shapes
 
-```
-python novatest.py {test_id} gen_ref
-python novatest.py {test_id} test {group_id}
-python novatest.py {test_id} test {group_id} {sub_id}
-```
+This is the single most important, easy-to-get-wrong distinction in the whole
+schema, and getting it wrong crashes the run:
 
-- On startup, always rebuilds the `novatest` Docker image from `Dockerfile` and
-  removes any leftover `novatest_instance` container.
-- `gen_ref` runs the full test config against `code/{test_id}/reference/reference/`
-  (group_id and sub_id both hardcoded to `"reference"`). Note:
-  `generate_reference_output()` (which would copy runner output back into
-  `tests/{test_id}/*.output` as fixtures) exists but is **dead code — not called**
-  by the `gen_ref` command path. Reference output must currently be copied by hand.
-- `test {group_id}` runs every submission under `code/{test_id}/{group_id}/`,
-  writes `test_{test_id}_{group_id}.csv`.
-- `test {group_id} {sub_id}` runs one submission, writes
-  `test_{test_id}_{group_id}_{sub_id}.csv`.
-- Per submission, a fresh container is run with:
-  - submission `src/` → `/source` (rw)
-  - `tests/{test_id}/` → `/test_config` (ro)
-  - submission `output/` → `/test_output` (rw)
-  - a generated `job_config.json` → `/job_config.json` (ro)
-  - `network_mode="none"` — **no network access inside the container** (sandboxing).
-- `program_filename` in `test_config.json` is either a literal filename stem, or
-  the sentinel `"_java"`, which tells novatest to auto-detect the `.java` file
-  already extracted into the submission and use its basename.
+- The **top-level `test_cases`** key must be a **flat array of test case
+  objects** (§5.4) directly — nothing else. `runner.py`'s un-numbered-round
+  path does `selected_round = test_config` and then reads
+  `selected_round['test_cases']` straight as the list to iterate. Wrapping it
+  in a round object (`{"round_name": ..., "test_cases": [...]}`, matching how
+  `test_rounds` entries look) makes `runner.py` iterate over that dict's
+  *keys* instead of test case objects, crashing with `TypeError: 'str'
+  object does not support item assignment`.
+- **Every entry of `test_rounds`**, by contrast, **is** a round object
+  (§5.3) — `{"test_cases": [...], ...other round-level keys}`.
 
-## 5. test_config.json schema
+Consequence: round-level features (`round_name`, `pass_previous`,
+`repeat_count`, `repeat_random`, `mean_values`, `prerun_commands`, `enabled`)
+are **only available inside `test_rounds` entries**. The top-level
+`test_cases` round always runs once, always attempts every submission, has no
+name, and can't be gated on anything.
 
-Required top-level keys (accessed unconditionally — omitting them raises `KeyError`):
-
-| Key | Type | Notes |
-|---|---|---|
-| `global_env` | object | base template variables, merged under job-level `global_env` (job wins on conflicts) |
-| `program_filename` | string | literal filename stem, or `"_java"` for auto-detect |
-
-Optional top-level keys:
-
-| Key | Type | Notes |
-|---|---|---|
-| `test_cases` | **array of test case objects** (§7) — *not* a round object, see the warning in §6 | the un-numbered "default" round, run before `test_rounds` |
-| `test_rounds` | array of round objects (§6) | run in order, each gets a numeric `round_id` |
-| `init_cmds` | array of command strings | run once per container, before any round |
-| `importer_tags` | object | merged into every submission's `tags.json` on import |
-
-## 6. Round object (`test_rounds` entries only)
-
-**Important, confirmed by running it:** this round-object shape (`round_name`,
-`pass_previous`, `repeat_count`, `repeat_random`, `mean_values`,
-`prerun_commands` wrapping a nested `test_cases` array) only applies to entries
-of `test_rounds`. The top-level `test_cases` key is **not** a round object —
-it must be the bare array of test case objects (§7) directly. This is because
-`runner.py`'s un-numbered-round path does `selected_round = test_config` and
-then reads `selected_round['test_cases']` straight as the list to iterate;
-wrapping it in `{round_name: ..., test_cases: [...]}` makes runner.py iterate
-over the dict's *keys* (`"round_name"`, `"test_cases"`, as strings) instead of
-test case objects, crashing with `TypeError: 'str' object does not support
-item assignment` at `runner.py:190`. Concretely: the top-level `test_cases`
-round has no `round_name`, no round-level `pass_previous`/`repeat_count`/
-`repeat_random`/`mean_values`/`prerun_commands` — those features are exclusive
-to `test_rounds`.
+### 5.3 Round object (`test_rounds` entries only)
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
+| `test_cases` | array of test case objects (§5.4) | — | required to do anything |
+| `round_name` | string | — | printed as progress: `running {round_name} on {sub_id}` |
 | `enabled` | bool | `true` | if `false`, the entire round is skipped |
-| `test_cases` | array of test case objects | — | the actual tests to run this round (required to do anything) |
-| `round_name` | string | — | printed as progress (`running {round_name} on {sub_id}`) |
+| `pass_previous` | bool | `false` | skip a submission in **this round** if it failed any **earlier round** (tracked across the whole run via a `failed_previous` set) |
 | `repeat_count` | int | `1` | re-runs the whole round N times; result columns get `_0`, `_1`, … suffixes |
-| `repeat_random` | bool | `false` | shuffle submission order each repeat (order only, not content) |
-| `pass_previous` | bool | `false` | skip a submission in this round if it failed a *previous round* |
-| `mean_values` | array of string prefixes | — | for each prefix, averages numeric `{prefix}_0.._N` columns into `{prefix}_mean` (used with `repeat_count`) |
-| `prerun_commands` | array of command strings | — | run inside the container before this round's test cases, every submission |
+| `repeat_random` | bool | `false` | shuffle the order submissions are graded in, once per repeat (order only — doesn't change what's tested) |
+| `mean_values` | array of string prefixes | — | for each prefix, averages the numeric `{prefix}_0.._N` columns (from `repeat_count`) into a new `{prefix}_mean` column |
+| `prerun_commands` | array of command strings | — | run inside the container, once per submission, before this round's test cases (after `init_cmds`) |
 
-## 7. Test case object (inside a round's `test_cases` array)
+### 5.4 Test case object
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `test_id` | string | — | keys the result dict; also selects `tests/{test_id}/{test_id}.input`/`.output` fixture files |
+| `test_id` | string | — | **required.** Keys the results dict, and selects `tests/{assignment_id}/{test_id}.input`/`.output` |
 | `test_name` | string | — | display only |
-| `command` | string | — | template-injected (§8), then **naively split on spaces** — no quoting/escaping, so paths/args must not contain spaces |
-| `mode` | `"general"` \| `"drag_race"` \| `"passout"` | `"general"` | see below |
-| `success_value` / `fail_value` | any | `"SUCCESS"` / `"FAIL"` | general mode only |
-| `pass_previous` | bool | `false` | skip *this test* if an earlier general-mode test in the **same round** already failed |
-| `repeat_amount` | int | — | drag_race only: how many times to feed the input to stdin |
-| `timeout` | number (seconds) | — | drag_race only: max time to wait for output to finish |
-| `replace` | object | **required** for any test case inside a `test_rounds` entry, see §6.1 below | remaps a raw result value to something else, on the novatest.py (host) side, after the container returns |
+| `command` | string | — | **required.** Template-injected (§6), then **split naively on spaces** — no quoting/escaping, so paths/args must not contain spaces |
+| `mode` | `"general"` \| `"drag_race"` \| `"passout"` | `"general"` | see §6 |
+| `success_value` / `fail_value` | any (JSON value) | `"SUCCESS"` / `"FAIL"` | general mode only |
+| `pass_previous` | bool | `false` | skip **this test** if an earlier general-mode test *in the same round* already failed (independent of the round-level `pass_previous` in §5.3) |
+| `repeat_amount` | int | — | `drag_race` only: how many times to feed the fixture input to stdin |
+| `timeout` | number (seconds) | — | `drag_race` only: max time to wait for the process to finish echoing output |
+| `replace` | object | **required inside `test_rounds`**, see §5.5 | a `{raw_value: new_value}` remap applied after the result comes back |
 
-### 7.1 `replace` — result value remapping (host-side, `novatest.py:170-174`)
+### 5.5 `replace` — result value remapping
 
-Previously-undocumented, and buggy. After a round's container run returns,
-`run_tests` in `novatest.py` walks `current_test['test_cases']` (only reachable
-when `current_test` is a round object, i.e. **only for `test_rounds` entries**
-— never for the top-level `test_cases` list, since a bare list makes
-`'test_cases' in current_test` false) and, for every test case whose
-`test_id` appears in that round's results, does an **unconditional**
-`test_case['replace']` lookup — no `.get('replace', {})`, no `if 'replace' in
-test_case` guard. If a test case doesn't define `replace`, this raises
-`KeyError: 'replace'` and crashes the whole run, the moment that round's
-result actually loads successfully for some submission.
+A post-processing step, on the `novatest.py` (host) side, that runs *after* a
+round's container returns: for every test case in that round whose
+`test_id` appears in the results, if the raw result value is a key in
+`replace`, it gets swapped for the corresponding value before being written
+into the DataFrame/CSV. Useful for e.g. bucketing a numeric `drag_race` time,
+or relabeling a custom `fail_value`, without touching what was actually
+graded. Pass `{}` for a no-op.
 
-In practice this means: **every test case inside every entry of `test_rounds`
-must define `"replace": {}` (or a real mapping) or the run crashes** — except
-round 0, which is currently shielded from ever reaching this code by bug #1
-below (its `results['test_results']` is always the *previous* round's stale
-data, whose keys never match round 0's own test_ids, so the lookup is never
-reached). Rounds 1+ have no such shield and hit it immediately. Confirmed by
-running this repo's own example (`docs/EXAMPLE.md`): the Performance round
-(`test_rounds[1]`) crashed with this exact `KeyError` until `"replace": {}`
-was added to its test case.
+**This field is currently required, with no default, for every test case
+inside every `test_rounds` entry** — omitting it crashes the whole run with
+`KeyError: 'replace'` the moment that round's results load successfully (see
+§7 item 2). It's *not* needed on the top-level `test_cases` list, since that
+code path is never reached there (§5.2 means `'test_cases' in current_test`
+is false for a bare array).
 
-When populated, `replace` is a `{raw_value: new_value}` map: if the test's raw
-result equals one of the keys, it gets swapped for the corresponding value
-before being written into the results DataFrame — e.g. remapping a numeric
-`drag_race` time to a coarser bucket, or a custom `fail_value` to a friendlier
-label, without changing what actually got graded.
+### 5.6 `tags.json` — per-submission metadata
 
-### Modes
+Optional file at `code/{assignment_id}/{group_id}/{sub_id}/tags.json`, e.g.:
 
-- **`general`** — runs `command` with the fixture `.input` piped to stdin (stdout+stderr
-  merged), writes it to `{test_id}.output` in the container's `/test_output`, then
-  compares (`.strip()`-trimmed) against the fixture `.output`. Result is
-  `success_value` or `fail_value`. A failing general test flips `passed_previous`
-  for the rest of the round (gates subsequent `pass_previous: true` tests, and the
-  overall submission's `passed_all`).
-- **`drag_race`** — a throughput benchmark: feeds the `.input` fixture to the
-  process's stdin `repeat_amount` times back-to-back on one thread while another
-  thread drains stdout, and times the whole exchange. Result is elapsed seconds,
-  or the string `"INVALID TEST"` if the total bytes read back don't equal
-  `len(expected_output) * repeat_amount` (i.e. the program didn't echo back the
-  expected volume of output). Never affects `passed_previous`.
-- **`passout`** — just runs `command` with the `.input` fixture and records the
-  raw (newline-stripped) stdout as the result value; no pass/fail comparison.
-  Never affects `passed_previous`.
-
-## 8. Template variable injection (`{...}` substitution)
-
-`inject_env` repeatedly applies `str.format(**global_env)` to a command string
-until no `{` remains, so nested references work
-(e.g. `{workdir}/{filename}` where `filename` is itself templated). Applied to
-every `command`, `init_cmds` entry, and `prerun_commands` entry.
-
-Built-in `global_env` keys supplied by novatest.py's job config (always present,
-job-level, override anything of the same name in `test_config.json`'s
-`global_env`):
-
-- `sourcedir` → `/source`
-- `workdir` → `/work`
-- `filename` → the detected/configured program filename stem
-
-Note: nothing creates `/work` — a command that needs it must `mkdir` it itself
-(e.g. via `init_cmds`), unless the tool being invoked creates its own output dir
-(`javac -d` does).
-
-## 9. runner.py result files
-
-Written into `/test_output` (bind-mounted to the submission's `output/` folder):
-
-- `{test_id}.output` — raw stdout capture for every general/passout test
-- `result.json` — for the un-numbered `test_cases` round: `{"test_results": {...}, "passed_all": bool}`
-- `result{round_id}.json` — same shape, once per entry in `test_rounds`
-
-## 10. template.py — grade report generation
-
-```
-python template.py {csv_path} {template_name}      # template_name has no extension
+```json
+{ "student name": "Alice Nguyen", "submission date": "2026-08-27 09:14:02" }
 ```
 
-- Reads the CSV produced by `novatest.py test`, and for every row renders
-  `templates/{template_name}.docx` via `docxtpl`, using the row's non-NaN columns
-  as template variables, plus `sum` and `avg` (`statistics.mean`) as callables.
-- Requires a `student_name` column (comes from the importer's `student name` tag,
-  space-stripped to `student_name` by `fetch_additional_tags`).
-- Output: `generated_templates/{test_id}/{group_id}/{sub_id} ({student_name}).docx`.
+Every key present gets space-stripped (`"student name"` → `student_name`)
+and merged as an extra column into that submission's row of the results CSV
+— independent of `importer.py` (`importer_tags`), you can author these by
+hand for any submission. `template.py` requires a `student_name` column to
+be present.
 
-## 11. Dockerfile / runtime environment
+## 6. Template variable injection (`{...}` substitution)
 
-`debian:bullseye-slim` + `default-jdk`, `python3`/`pip`, `gcc`/`build-essential` —
-so `command` strings can invoke `javac`/`java`, `python3`, or `gcc`/a compiled
-binary out of the box. No network at test-run time (`network_mode="none"`).
+Every `command`, `init_cmds` entry, and `prerun_commands` entry gets run
+through `str.format(**global_env)` repeatedly until no `{` remains — so
+nested references work (e.g. `{workdir}/{filename}` where `filename` is
+itself a template variable).
 
-## 12. Known bugs / quirks (relevant to building a demo)
+Built-in `global_env` keys, always present, always override same-named keys
+in `test_config.json`'s own `global_env`:
 
-1. **Round 0 result file mismatch — confirmed by running it** (`novatest.py:214-217`)
-   — for round `round_id=0` (the *first* entry of `test_rounds`), `run_test` uses
-   `if round_id:` to decide the result filename, and `0` is falsy in Python.
-   Runner correctly writes `result0.json`, but novatest looks for `result.json`
-   instead. In `docs/EXAMPLE.md`'s `sumlines` config, the top-level `test_cases`
-   round runs first and writes a real `result.json`; when `test_rounds[0]`
-   ("Correctness") then runs, its container correctly writes `result0.json` with
-   the real per-test results (verified on disk, e.g. for `alice`:
-   `{"basic": "SUCCESS", "negative": "SUCCESS", "whitespace": "SUCCESS",
-   "empty_line": "SUCCESS"}`) — but `novatest.py` re-reads the *stale*
-   `result.json` from the earlier smoke round instead. The result: the final
-   CSV from `python novatest.py sumlines test class_a` has no `basic`/
-   `negative`/`whitespace`/`empty_line` columns at all — instead it has
-   `smoke_x`/`smoke_y` (pandas' outer-merge collision suffixes, from the same
-   `{"smoke": ...}` dict getting merged in twice). The real Correctness-round
-   data sits correctly on disk in `result0.json` for every submission but never
-   reaches the CSV or the generated `.docx` reports. **This is not
-   theoretical** — every use of `test_rounds` hits it on its first entry,
-   silently, with no error and no warning. `docs/EXAMPLE.md` documents it as a
-   live example rather than fixing it, per the repo owner's request to leave
-   `novatest.py` untouched for now.
-2. **`importer_tags` is dead** (`importer.py:172`) — the config-existence check is
-   `os.path.exists("tests/{test_id}/test_config.json")`, a literal string missing
-   the `f` prefix, so it never matches a real path and `test_config` is always
-   `{}` during import. `importer_tags` currently has no effect.
-3. **Python extract mode only ever pulls the single detected file**
-   (`importer.py:154`) — `extract_program_files` is called with extension
-   `.python` (i.e. `'.' + extract_mode`) instead of `.py`, so companion Python
-   files beyond the auto-detected entrypoint are never extracted.
-4. **Misleading error message** (`novatest.py:224`) — `print(f"failed to find
-   java filename on {test_id}")` references the module-level CLI `test_id`
-   global (not the submission actually being processed), since `run_test`'s own
-   parameters don't include `test_id`. It won't crash (Python resolves it from
-   module scope) but the message doesn't identify which submission failed.
-5. **No quoting/escaping in `command`** — commands are split with
-   `str.split(" ")`, so any path or argument containing a space breaks. Keep the
-   demo project's paths space-free.
-6. ~~No root `requirements.txt`~~ — **fixed**: a root `requirements.txt`
-   (`docker`, `pandas`, `tqdm`, `docxtpl`, `numpy`) now exists.
-7. **`replace` is a required field with no default, but only inside
-   `test_rounds` — confirmed by running it** (`novatest.py:170-174`) — see §7.1.
-   Every test case in every `test_rounds` entry must define `"replace": {}` (or
-   a real mapping) or the run crashes with `KeyError: 'replace'` the moment
-   that round's result loads successfully — which, ironically, bug #1 above
-   currently prevents round 0 from ever doing, so round 0 is accidentally
-   shielded from this one while every later round is not.
+| Key | Value |
+|---|---|
+| `sourcedir` | `/source` (the submission's `src/`, read-write) |
+| `workdir` | `/work` (empty — **nothing creates this directory**; a command that needs it must `mkdir` it itself via `init_cmds`, unless the tool creates its own output dir, as `javac -d` does) |
+| `filename` | the resolved `program_filename` (literal, or the `_java`-detected class name) |
+
+## 7. Test modes
+
+- **`general`** — runs `command` with the fixture `.input` on stdin (stdout +
+  stderr merged), saves it to `{test_id}.output`, and compares it
+  (`.strip()`-trimmed as one whole blob, not line-by-line) against the
+  fixture `.output`. Result is `success_value` or `fail_value`. A failing
+  general test flips a per-round `passed_previous` flag for the rest of that
+  round (gates later `pass_previous: true` test cases) and marks the whole
+  submission's `passed_all` false for that round.
+- **`drag_race`** — a throughput benchmark. Feeds the `.input` fixture to the
+  process's stdin `repeat_amount` times back-to-back, on one continuous
+  stream to a single process invocation, timing the whole exchange. Result is
+  elapsed seconds, or the string `"INVALID TEST"` if the total bytes read
+  back don't equal `len(expected .output) * repeat_amount` — i.e. the program
+  didn't echo back the expected volume of output for every repeat. This
+  requires the program to process the stream as independent, stateless
+  per-record chunks; any student bug that leaks state between records (e.g.
+  forgetting to reset a running total) tends to also fail this check, since
+  output length drifts. Never affects `passed_previous`.
+- **`passout`** — runs `command` with the `.input` fixture and records the
+  raw (newline-stripped) stdout as the result value, with no comparison at
+  all — useful for capturing free-form output for manual review. Never
+  affects `passed_previous`.
+
+## 8. Known issues
+
+| # | Status | Summary |
+|---|---|---|
+| 1 | **Fixed** | Round 0 of `test_rounds` used to read the wrong result file (`if round_id:` treated `round_id=0` as "no round"), silently substituting stale data from whatever ran before it. Fixed in `run_test` (`novatest.py`) by changing the check to `if round_id is not None:`. Confirmed both broken and fixed by running `docs/EXAMPLE.md`'s example: before the fix the CSV had a duplicated `smoke_x`/`smoke_y` pair instead of real `basic`/`negative`/`whitespace`/`empty_line` columns; after, the columns and values are correct. |
+| 2 | Open | `importer_tags` has no effect: the config-existence check in `importer.py` is a literal, un-interpolated string (`"tests/{test_id}/test_config.json"`, missing an `f` prefix), so it never matches a real path. |
+| 3 | Open | Python `extract_mode` in `importer.py` only ever extracts the single auto-detected entrypoint file — companion `.py` files aren't copied in, because the extraction extension is `.python` instead of `.py`. |
+| 4 | Open | `replace` (§5.5) is required with no default for any test case inside `test_rounds` — omitting it crashes with `KeyError: 'replace'`. Before issue #1 was fixed, round 0 never actually reached this code path, so it was accidentally shielded; now every round reaches it equally. |
+| 5 | Open, minor | A "no program filename found" error message in `novatest.py` prints the wrong (CLI-global) assignment id rather than identifying which submission failed — doesn't crash, just an unhelpful message. |
+| 6 | By design, not a bug | Commands are split with `str.split(" ")` — no quoting/escaping, so any path or argument containing a space breaks. Keep paths and args space-free. |

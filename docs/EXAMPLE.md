@@ -85,28 +85,32 @@ python template.py test_sumlines_class_a.csv grade_report
 
 ## What we learned by running it
 
-This example has actually been run end-to-end, and it surfaced two real bugs
-in novatest.py — both documented in detail in FEATURES.md, neither fixed here
-(novatest.py/importer.py/runner.py were deliberately left untouched):
+This example was run end-to-end, and along the way surfaced real issues in
+novatest.py — documented in detail in FEATURES.md:
 
 - **The top-level `test_cases` key is a bare array, not a round object**
   (FEATURES.md §6). Wrapping it in `{round_name, test_cases: [...]}` — the
   natural-looking thing to try, matching a `test_rounds` entry's shape —
   crashes `runner.py` with `TypeError: 'str' object does not support item
   assignment`. This example's config uses the correct (flat-array) form.
-- **`novatest.py:214`'s round-0 bug is real, not just a code-reading
-  concern** (FEATURES.md bug #1). Run `python novatest.py sumlines test
-  class_a` yourself and open `test_sumlines_class_a.csv`: there is no
-  `basic`/`negative`/`whitespace`/`empty_line` column. Instead there's
-  `smoke_x`/`smoke_y` — pandas' collision-suffixing from the *same* stale
-  smoke-round data getting merged in twice, once under its own name and once
-  under what should have been the Correctness round. The real Correctness
-  data is sitting correctly on disk in every submission's
-  `code/sumlines/class_a/{sub_id}/output/result0.json` — it just never makes
-  it into the CSV or the generated `.docx` reports. Compare that file's
-  content against the table above to see the tests actually did run
-  correctly; only the aggregation step loses them.
+- **`novatest.py`'s round-0 bug was real, not just a code-reading concern —
+  and has since been fixed** (FEATURES.md bug #1). Before the fix, running
+  `python novatest.py sumlines test class_a` produced a CSV with no
+  `basic`/`negative`/`whitespace`/`empty_line` columns at all — just a
+  duplicated `smoke_x`/`smoke_y` pair, pandas' collision-suffixing from the
+  same stale smoke-round data getting merged in twice. The real Correctness
+  data was sitting correctly on disk the whole time in every submission's
+  `code/sumlines/class_a/{sub_id}/output/result0.json`, it just never reached
+  the CSV. After the one-line fix (`if round_id:` → `if round_id is not
+  None:` in `run_test`), re-running the exact same command produces the
+  correct columns with the correct values — cross-checked against the table
+  above, e.g. `carol` now correctly comes back
+  `SUCCESS`/`SUCCESS`/`SUCCESS`/`FAIL`.
+- **`replace` (FEATURES.md §7.1) is still an open bug**, not fixed. Every test
+  case inside a `test_rounds` entry still needs an explicit `"replace": {}` —
+  this example's config already has it everywhere it's needed, but a config
+  that omits it will still crash with `KeyError: 'replace'`.
 
-Cross-check the rest of the CSV against the table above — that's the point of
-hand-picked, deliberately-buggy submissions: you know exactly what each row
-should say before you run it.
+Cross-check the CSV against the table above — that's the point of hand-picked,
+deliberately-buggy submissions: you know exactly what each row should say
+before you run it.
