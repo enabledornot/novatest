@@ -206,10 +206,18 @@ marimo/_static/
 marimo/_lsp/
 __marimo__/
 
-code/
-tests/
+code/*
+!code/sumlines
+tests/*
+!tests/sumlines
 import/
-templates/
+templates/*
+!templates/grade_report.docx
+!templates/build_grade_report_template.py
 generated_templates/
 *.csv
 *.xlsx
+
+# re-ignore runtime-generated artifacts inside the tracked sumlines example
+code/sumlines/**/output/
+code/sumlines/**/job_config.json

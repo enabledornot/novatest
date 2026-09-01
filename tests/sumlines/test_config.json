@@ -1,0 +1,83 @@
+{
+    "global_env": {},
+    "program_filename": "_java",
+    "init_cmds": [
+        "javac -d {workdir} {sourcedir}/{filename}.java"
+    ],
+    "test_cases": [
+        {
+            "test_id": "smoke",
+            "test_name": "Compiles and runs",
+            "command": "java -cp {workdir} {filename}",
+            "mode": "general",
+            "success_value": "COMPILES_OK",
+            "fail_value": "NO_COMPILE"
+        }
+    ],
+    "test_rounds": [
+        {
+            "round_name": "Correctness",
+            "pass_previous": true,
+            "test_cases": [
+                {
+                    "test_id": "basic",
+                    "test_name": "Multiple lines",
+                    "command": "java -cp {workdir} {filename}",
+                    "mode": "general",
+                    "replace": {}
+                },
+                {
+                    "test_id": "negative",
+                    "test_name": "Negative numbers",
+                    "command": "java -cp {workdir} {filename}",
+                    "mode": "general",
+                    "replace": {}
+                },
+                {
+                    "test_id": "whitespace",
+                    "test_name": "Extra whitespace",
+                    "command": "java -cp {workdir} {filename}",
+                    "mode": "general",
+                    "pass_previous": true,
+                    "replace": {}
+                },
+                {
+                    "test_id": "empty_line",
+                    "test_name": "Blank line handling",
+                    "command": "java -cp {workdir} {filename}",
+                    "mode": "general",
+                    "replace": {}
+                }
+            ]
+        },
+        {
+            "round_name": "Performance",
+            "repeat_count": 3,
+            "repeat_random": true,
+            "mean_values": ["perf"],
+            "test_cases": [
+                {
+                    "test_id": "perf",
+                    "test_name": "Throughput",
+                    "command": "java -cp {workdir} {filename}",
+                    "mode": "drag_race",
+                    "repeat_amount": 2000,
+                    "timeout": 15,
+                    "replace": {}
+                }
+            ]
+        },
+        {
+            "round_name": "Edge Case Review",
+            "test_cases": [
+                {
+                    "test_id": "blank_input",
+                    "test_name": "Empty stdin",
+                    "command": "java -cp {workdir} {filename}",
+                    "mode": "passout",
+                    "replace": {}
+                }
+            ]
+        }
+    ]
+}
