@@ -217,6 +217,7 @@ templates/*
 generated_templates/
 *.csv
 *.xlsx
+*.original
 
 # re-ignore runtime-generated artifacts inside the tracked sumlines example
 code/sumlines/**/output/

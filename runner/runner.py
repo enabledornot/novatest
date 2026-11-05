@@ -7,6 +7,7 @@ import threading
 import selectors
 import time
 from tqdm import tqdm
+import shlex
 
 # setup everything
 # if __name__ == "__main__":
@@ -45,18 +46,19 @@ def run_test(test):
     elif test['mode'] == "passout":
         return run_passout_test(test)
 def run_command(command):
-    command = inject_env(command).split(" ")
-    subprocess.run(command)
+    command = inject_env(command)
+    subprocess.run(command, shell=True)
 def run_general_test(test):
     print(f"running test {test['test_name']}")
-    command = inject_env(test['command']).split(" ")
+    command = inject_env(test['command'])
     test_input = get_test_file(test['test_id'],'input')
     result = subprocess.run(
         command,
         input=test_input,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True
+        text=True,
+        shell=True
     )
     with open(f"{test_output_path}/{test['test_id']}.output","w") as f:
         f.write(result.stdout)
@@ -88,6 +90,8 @@ def run_passout_test(test):
     return test_output
 bytes_written = 0
 bytes_received = 0
+captured_output = bytearray()
+OUTPUT_CAPTURE_LIMIT = 1000
 def feeder_thread(proc_stdin, data, count):
     global bytes_written
     write_amnt = len(data)
@@ -97,15 +101,18 @@ def feeder_thread(proc_stdin, data, count):
         bytes_written += write_amnt
     proc_stdin.close()
 def counter_thread(proc_stdout):
-    global bytes_received
+    global bytes_received, captured_output
     while True:
         chunk = proc_stdout.read(8192)
         if not chunk:
             break
         bytes_received += len(chunk)
+        if len(captured_output) < OUTPUT_CAPTURE_LIMIT:
+            captured_output.extend(chunk)
 def run_drag_race_test(test):
     global bytes_written
     global bytes_received
+    global captured_output
     print(f"running drag test {test['test_name']}")
     command = inject_env(test['command']).split(" ")
     test_input = get_test_file(test['test_id'],'input').encode('utf-8')
@@ -117,6 +124,7 @@ def run_drag_race_test(test):
     )
     bytes_written = 0
     bytes_received = 0
+    captured_output = bytearray()
     t_feed = threading.Thread(target=feeder_thread, args=(proc.stdin, test_input, test['repeat_amount'],), daemon=True)
     t_cntr = threading.Thread(target=counter_thread, args=(proc.stdout,), daemon=True)
     t_cntr.start()
@@ -154,11 +162,27 @@ def run_drag_race_test(test):
     # print(bytes_written)
     # print(bytes_received)
     # print(len(get_test_file(test['test_id'],'output')))
-    valid_test = len(get_test_file(test['test_id'],'output')) * test['repeat_amount'] == bytes_received
-    if valid_test:
-        return elapsed
+    expected_bytes = len(get_test_file(test['test_id'],'output')) * test['repeat_amount']
+    error_note = None
+    if t_cntr.is_alive():
+        error_note = f"TIMEOUT: received {bytes_received}/{expected_bytes} bytes within {test['timeout']}s"
     else:
-        return f"INVALID TEST"
+        returncode = proc.poll()
+        if returncode not in (0, None):
+            error_note = f"PROCESS EXITED WITH CODE {returncode}"
+        elif bytes_received != expected_bytes:
+            error_note = f"OUTPUT SIZE MISMATCH: expected {expected_bytes} bytes, got {bytes_received} bytes"
+    if bytes_received < OUTPUT_CAPTURE_LIMIT:
+        output_text = bytes(captured_output).decode('utf-8', errors='replace')
+    else:
+        output_text = "..."
+    if error_note:
+        output_text = f"{output_text}\n\n[ERROR: {error_note}]"
+    with open(f"{test_output_path}/{test['test_id']}.output","w") as f:
+        f.write(output_text)
+    if error_note:
+        return f"INVALID TEST: {error_note}"
+    return elapsed
 if __name__ == "__main__":
     job_config_path = sys.argv[1]
     with open(job_config_path,"r") as f:

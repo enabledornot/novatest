@@ -5,6 +5,7 @@ import shutil
 import json
 import pandas as pd
 import random
+import io
 from tqdm import tqdm
 
 client = docker.from_env()
@@ -28,11 +29,34 @@ def fetch_additional_tags(test_path):
         with open(adflag_path,"r") as f:
             return {key.replace(" ", "_"): value for key, value in json.load(f).items()}
     return {}
+def fetch_notes(test_path):
+    notes_path = f"{test_path}/notes.txt"
+    output_files = f"{test_path}/output"
+    result = {}
+    if os.path.exists(notes_path):
+        with open(notes_path,"r") as f:
+            red = f.read()
+            red = "\n".join(red.split('\n')[1:])
+            result = {
+                "notes": red
+            }
+    if os.path.exists(output_files):
+        for file in os.listdir(output_files):
+            if file.endswith('.output'):
+                with open(f"{output_files}/{file}","r") as f:
+                    result[file] = f.read()
+    return result
 def fetch_all_additional_tags(test_id, group_id, sub_ids):
     submission_path = f"code/{test_id}/{group_id}"
     df = pd.DataFrame()
     for sub_id in sub_ids:
         df = pd.concat([df,pd.DataFrame([{"sub_id": sub_id, **fetch_additional_tags(f"{submission_path}/{sub_id}")}])])
+    return df
+def fetch_all_notes(test_id, group_id, sub_ids):
+    submission_path = f"code/{test_id}/{group_id}"
+    df = pd.DataFrame()
+    for sub_id in sub_ids:
+        df = pd.concat([df,pd.DataFrame([{"sub_id": sub_id, **fetch_notes(f"{submission_path}/{sub_id}")}])])
     return df
 def run_test_container(src, test_config, test_output, job_config):
     # if os.path.exists(test_output):
@@ -131,6 +155,8 @@ def run_rounds(test_id, group_id, sub_ids = None):
             print("-----------------------------------------------------------------------------")
             if not df.empty:
                 df_final = pd.merge(df_final, df, on='sub_id', how='outer')
+    notes_df = fetch_all_notes(test_id, group_id, sub_ids)
+    df_final = pd.merge(df_final, notes_df, on='sub_id', how='outer')
     df_final.insert(0, 'group_id', group_id)
     df_final.insert(0, 'test_id', test_id)
     return df_final
@@ -170,7 +196,7 @@ def run_tests(test_id, group_id, test_config, failed_previous, sub_ids, round_id
             if 'test_cases' in current_test:
                 for test_case in current_test['test_cases']:
                     if test_case['test_id'] in results['test_results']:
-                        if results['test_results'][test_case['test_id']] in test_case['replace']:
+                        if 'replace' in test_case and results['test_results'][test_case['test_id']] in test_case['replace']:
                             results['test_results'][test_case['test_id']] = test_case['replace'][results['test_results'][test_case['test_id']]]
             else:
                 pass
@@ -208,7 +234,12 @@ def run_test(test_dir,test_config,round_id=None):
     #     test_config = json.load(f)
     test_output = f"{test_dir}/output"
     job_config_path = f"{test_dir}/job_config.json"
-    program_filename = find_program_filename(test_src, test_config['program_filename'])
+    # program_filename = find_program_filename(test_src, test_config['program_filename'])
+    additional_tags = fetch_additional_tags(test_dir)
+    if "main_program" in additional_tags:
+        program_filename = additional_tags['main_program']
+    else:
+        program_filename = find_program_filename(test_src, test_config['program_filename'])
     if program_filename:
         create_job_config(job_config_path,program_filename,round_id=round_id)
         run_test_container(test_src, test_config['path'], test_output, job_config_path)
@@ -222,6 +253,47 @@ def run_test(test_dir,test_config,round_id=None):
         return results
     else:
         print(f"failed to find java filename on {test_id}")
+def safe_to_csv(df, path, **kwargs):
+    while True:
+        try:
+            df.to_csv(path, **kwargs)
+            return
+        except OSError as e:
+            print(f"Could not save {path}: {e}")
+            input(f"Please close {path} if it is open elsewhere, then press enter to retry...")
+def read_csv_normalized(path):
+    with open(path, "r", newline=None) as f:
+        text = f.read()
+    return pd.read_csv(io.StringIO(text))
+def apply_set_overlay(df_final, csv_path):
+    original_path = f"{csv_path}.original"
+    if os.path.exists(csv_path) and os.path.exists(original_path):
+        existing_df = read_csv_normalized(csv_path).set_index('sub_id')
+        original_df = read_csv_normalized(original_path).set_index('sub_id')
+        df_final = df_final.set_index('sub_id')
+        set_fields = {sub_id: [] for sub_id in df_final.index}
+        for col in existing_df.columns:
+            if col not in df_final.columns:
+                # column only exists in the saved CSV (e.g. added by hand) - carry it forward as-is
+                df_final[col] = existing_df[col]
+                for sub_id in df_final.index:
+                    if sub_id in existing_df.index and pd.notna(existing_df.at[sub_id, col]):
+                        set_fields[sub_id].append(col)
+                continue
+            if col not in original_df.columns:
+                continue
+            for sub_id in df_final.index:
+                if sub_id not in existing_df.index or sub_id not in original_df.index:
+                    continue
+                existing_val = existing_df.at[sub_id, col]
+                original_val = original_df.at[sub_id, col]
+                if pd.notna(existing_val) and str(existing_val) != str(original_val):
+                    df_final.at[sub_id, col] = existing_val
+                    set_fields[sub_id].append(col)
+        df_final['set_fields'] = [",".join(set_fields[sub_id]) for sub_id in df_final.index]
+        df_final = df_final.reset_index()
+    safe_to_csv(df_final, original_path, index=False)
+    return df_final
 if len(sys.argv) < 3:
     print("python novatest.py <test_id> <test|gen_ref>")
     sys.exit()
@@ -239,12 +311,16 @@ else:
     if command == "test":
         if len(sys.argv) == 4:
             df = run_rounds(test_id,group_id)
-            df.to_csv(f"test_{test_id}_{group_id}.csv", index=False)
+            csv_path = f"test_{test_id}_{group_id}.csv"
+            df = apply_set_overlay(df, csv_path)
+            safe_to_csv(df, csv_path, index=False)
             print(df)
         elif len(sys.argv) == 5:
             df = run_rounds(test_id, group_id, [sys.argv[4]])
+            csv_path = f"test_{test_id}_{group_id}_{sys.argv[4]}.csv"
+            df = apply_set_overlay(df, csv_path)
             print(df.loc[0])
-            df.to_csv(f"test_{test_id}_{group_id}_{sys.argv[4]}.csv")
+            safe_to_csv(df, csv_path)
     # Generates output files for reference implementation and copies them into the respective tests folder
     # This is useful to generate the expected output for your test cases by using the reference implementation
     else:

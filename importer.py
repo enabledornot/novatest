@@ -4,6 +4,7 @@ import re
 import shutil
 import os
 import json
+from datetime import datetime
 
 def regex_parse_title(title):
     pattern = r"^(?P<keyword>.+?)(?: Submission)?(?P<username>[a-zA-Z0-9]+)_attempt_(?P<timestamp>\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2})\.txt$"
@@ -132,6 +133,12 @@ def save_extra_tags(student_dir, extra_tags):
         existing_tags = {}
     with open(f"{student_dir}/tags.json","w") as f:
         json.dump(extra_tags | existing_tags,f,indent=4)
+def save_notes(student_dir, student_id):
+    notes_path = f"{student_dir}/notes.txt"
+    if os.path.exists(notes_path):
+        return
+    with open(notes_path,"w") as f:
+        f.write(f"NOTES {student_id}\n")
 def extract_zip(zip_name,test_id,group_name,extract_mode,test_config):
     with zipfile.ZipFile(zip_name) as zip_ref:
         for name in zip_ref.namelist():
@@ -163,16 +170,126 @@ def extract_zip(zip_name,test_id,group_name,extract_mode,test_config):
                             extra_tags[tag] = test_config['importer_tags'][tag]
                     save_extra_tags(student_dir, extra_tags)
                     extract_all_files(zip_ref, student_files, student_dir)
-# python importer.py import {test_id} {zip path} {java | c | python | all_files}
-command = sys.argv[1]
-test_id = sys.argv[2]
-file = sys.argv[3]
-extract_mode = sys.argv[4]
-group_name = "_".join(file.split("/")[-1].split("_")[2:5])
-if os.path.exists("tests/{test_id}/test_config.json"):
-    with open(f"tests/{test_id}/test_config.json") as f:
-        test_config = json.load(f)
-else:
-    test_config = {}
+def parse_bs_folder(name):
+    if not isinstance(name, str):
+        return None
 
-extract_zip(file, test_id, group_name, extract_mode, test_config)
+    # Format: 37848-171398 - Joe Shmowe - Sep 21, 2026 1151 PM
+    pattern = re.compile(
+        r'^(?P<id1>\d+)-(?P<id2>\d+)'      # 37848-171398
+        r'\s*-\s*(?P<name>.+?)'            # Joe Shmowe
+        r'\s*-\s*(?P<date>\w+ \d+, \d+)'   # Sep 21, 2026
+        r'\s+(?P<time>\d+ [AP]M)$'         # 1151 PM
+    )
+
+    match = pattern.match(name.strip())
+    if not match:
+        return None
+
+    result = match.groupdict()
+
+    # Parse "Sep 21, 2026 1151 PM" into a datetime.
+    # %I%M reads "1151" as hour+minute with no colon; %p reads AM/PM.
+    try:
+        result['date_td'] = datetime.strptime(
+            f"{result['date']} {result['time']}", "%b %d, %Y %I%M %p"
+        )
+    except ValueError:
+        result['date_td'] = None
+    
+    result['date_str'] = result['date_td'].strftime("%Y-%m-%d %H-%M") if result['date_td'] else None
+    
+    parts = result['name'].split()
+    if len(parts) >= 2:
+        result['name_id'] = f"{parts[-1]} {' '.join(parts[:-1])}"
+    else:
+        result['name_id'] = result['name']  # single token, nothing to reorder
+    result['name_id'] = result['name_id'].replace(' ', '_')
+    result['name_id'] = f"{result['name_id']}_{result['id1']}"
+
+    return result
+def extract_zip_bs(zip_name,test_id,group_name,extract_mode,test_config):
+    with zipfile.ZipFile(zip_name) as zip_ref:
+        submissions = {}
+        for name in zip_ref.namelist():
+            folder = name.split('/')[0]
+            p_folder = parse_bs_folder(folder)
+            if not p_folder:
+                continue
+            p_folder = p_folder | {"path": name}
+            name_id = p_folder['name_id']
+            sub_id = p_folder['date_str']
+            if name_id not in submissions:
+                submissions[name_id] = {}
+            if sub_id not in submissions[name_id]:
+                submissions[name_id][sub_id] = []
+            submissions[name_id][sub_id].append(p_folder)
+            submission = dict(sorted(submissions[name_id].items()))
+        for name_id in submissions:
+            canadate_subs = []
+            main_subs = []
+            for sub_id in submissions[name_id]:
+                files = submissions[name_id][sub_id]
+                student_files = {f['path'].split('/')[-1]:f['path'] for f in files}
+                new_name, zip_path = find_main_files(zip_ref, student_files, extract_mode)
+                if new_name:
+                    new_name = new_name.split('/')[-1]
+                    main_subs.append((files, student_files, new_name, zip_path, sub_id))
+                else:
+                    canadate_subs.append((files, student_files, new_name, zip_path, sub_id))
+            to_process = []
+            if len(main_subs) > 0:
+                to_process = [main_subs[-1]]
+            else:
+                print(f"{name_id} is missing a main method in all of their submissions")
+                to_process = canadate_subs
+            for files, student_files, new_name, zip_path, sub_id in to_process:
+                student_dir = f"code/{test_id}/{group_name}/{name_id}_{sub_id}".replace(" ","")
+                src_folder = f"{student_dir}/src"
+                setup_directory(src_folder)
+                print(student_dir)
+                extra_tags = {}
+                for tag in ['name','date_str','name_id']:
+                    extra_tags[tag] = files[0][tag]
+                if new_name:
+                    extra_tags['main_program'] = ".".join(new_name.split(".")[:-1])
+                else:
+                    extra_tags['main_program'] = 'program'
+                if 'importer_tags' in test_config:
+                    for tag in test_config['importer_tags']:
+                        extra_tags[tag] = test_config['importer_tags'][tag]
+                save_extra_tags(student_dir, extra_tags)
+                save_notes(student_dir, f"{name_id}_{sub_id}")
+                if new_name:
+                    extract_from_zip(zip_ref,zip_path,f"{src_folder}/{new_name}")
+                    extract_program_files(zip_ref,student_files,src_folder,'.'+extract_mode,blocked_paths=[zip_path])
+                    main_set = True
+                    break
+                else:
+                    extract_program_files(zip_ref,student_files,src_folder,'',blocked_paths=[zip_path])
+# python importer.py import {test_id} {zip path} {java | c | python | all_files}
+# python importer.py brightspace {test_id} {group_id} {zip_path} {java | c | python | all_files}
+command = sys.argv[1]
+if command == "import":
+    test_id = sys.argv[2]
+    file = sys.argv[3]
+    extract_mode = sys.argv[4]
+    group_name = "_".join(file.split("/")[-1].split("_")[2:5])
+    if os.path.exists("tests/{test_id}/test_config.json"):
+        with open(f"tests/{test_id}/test_config.json") as f:
+            test_config = json.load(f)
+    else:
+        test_config = {}
+
+    extract_zip(file, test_id, group_name, extract_mode, test_config)
+elif command == "brightspace":
+    test_id = sys.argv[2]
+    group_name = sys.argv[3]
+    file = sys.argv[4]
+    extract_mode = sys.argv[5]
+    if os.path.exists("tests/{test_id}/test_config.json"):
+        with open(f"tests/{test_id}/test_config.json") as f:
+            test_config = json.load(f)
+    else:
+        test_config = {}
+    extract_zip_bs(file, test_id, group_name, extract_mode, test_config)

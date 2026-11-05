@@ -36,8 +36,9 @@ for _, grade_data in grade_datas.iterrows():
         os.mkdir(output_dir)
     doc = DocxTemplate(f"templates/{template_name}.docx")
     dct_data = to_dct(grade_data)
+    dct_data = {k.replace('.','_'): dct_data[k] for k in dct_data}
     doc.render(dct_data| {'sum': sum, 'avg': statistics.mean})
-    file_name = f"{output_dir}/{grade_data['sub_id']} ({grade_data['student_name']}).docx"
+    file_name = f"{output_dir}/{grade_data['name_id']} ({grade_data['date_str']}).docx"
     if os.path.exists(file_name):
         os.remove(file_name)
     doc.save(file_name)
