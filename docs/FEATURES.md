@@ -45,9 +45,10 @@ persists between container runs (including `/work` — see §6).
 pip install -r requirements.txt   # docker, pandas, tqdm, docxtpl, numpy
 ```
 Docker must be running. novatest rebuilds the `novatest` image from the
-repo's `Dockerfile` on every invocation (Debian bullseye-slim + `default-jdk`,
-`python3`/pip, `gcc`/build-essential — so `command` strings can invoke
-`javac`/`java`, `python3`, or `gcc`/a compiled binary), and stops/removes any
+repo's `Dockerfile` on every invocation (Ubuntu noble with Temurin JDK 21,
+`python3` in a venv, `gcc`/build-essential, valgrind, and a pinned Rust
+toolchain — so `command` strings can invoke `javac`/`java`, `python3`,
+`gcc`/a compiled binary, or `rustc`/`cargo`), and stops/removes any
 leftover `novatest_instance` container from a previous run before starting.
 
 ## 3. CLI reference
@@ -89,7 +90,7 @@ python novatest.py {assignment_id} test {group_id} {sub_id}
 ### `importer.py` — bulk-unzip a Blackboard submission export
 
 ```
-python importer.py import {assignment_id} {zip_path} {java|c|python|all_files}
+python importer.py import {assignment_id} {zip_path} {java|c|python|rust|all_files}
 ```
 
 (the literal `import` argument is read but never checked — anything works there.)
@@ -147,8 +148,12 @@ layout.
   - `c` — finds the first attached file with a line starting `int main(`,
     renames it `program.c`, copies in all other `.c` files too.
   - `python` — finds the first attached file that `compile()`s cleanly,
-    renames it `program.py`. (Companion `.py` files are not copied in — see
-    KNOWN_DEFECTS.md D6.)
+    renames it `program.py`, copies in all other `.py` files too.
+  - `rust` — finds the first attached file with a line starting `fn main(`
+    or `pub fn main(`, renames it `program.rs`, copies in all other `.rs`
+    files too (so `mod foo;` resolves to a sibling `foo.rs`). Compile with
+    e.g. `rustc /source/program.rs -o program`. The grading container has no
+    network, so crates.io dependencies aren't available.
   - `all_files` — skips entry-point detection, dumps everything flat into
     `code/{assignment_id}/{group_id}/{sub_id}/` (no `src/` subfolder — though
     an empty, unused `src/` still gets created alongside it as a harmless
@@ -332,9 +337,11 @@ Quick index (`D#` refers to that file):
 | D3 | Open | `importer.py`'s `group_id` derivation breaks on Windows-style paths (only `/` is treated as a separator). |
 | D4 | Open | `replace` (§5.5) is required with no default for any test case inside `test_rounds` — omitting it crashes with `KeyError: 'replace'`. |
 | D5 | Open | `importer_tags` has no effect (a missing `f` prefix breaks the config-existence check in `importer.py`). |
-| D6 | Open | Python `extract_mode` in `importer.py` only ever extracts the single auto-detected entrypoint file, never companion `.py` files. |
+| D6 | **Fixed** | Python `extract_mode` in `importer.py` used to extract only the single auto-detected entrypoint file, never companion `.py` files. |
 | D7 | Open, minor | The single-submission CSV (`test {group_id} {sub_id}`) is missing `index=False`, unlike the multi-submission CSV. |
 | D8 | Open, minor | `mean_values` without `repeat_count` silently produces an all-`NaN` column instead of erroring. |
+| D9 | **Fixed** | `importer.py brightspace` could grade an outdated attempt: attempts were never actually sorted by date, a newer attempt with no detectable main fell back to an older one, and leftover folders from earlier imports were graded silently. |
+| D10 | **Fixed** | `importer.py brightspace` misread submission times from 1:00–1:29 (e.g. `105 PM` as 10:05 PM), corrupting attempt ordering. |
 
 Plus a few things that are working as coded rather than defects (no command
 quoting, `passout`'s newline-joining, the Blackboard name-parsing assumption)

@@ -72,6 +72,16 @@ def get_main_file_python(file):
         return 'program'
     except:
         return
+def get_main_file_rust(file):
+    try:
+        for line in file.read().decode('utf-8').split('\n'):
+            stripped = line.strip()
+            if stripped.startswith('fn main(') or stripped.startswith('pub fn main('):
+                return 'program'
+    except:
+        return
+# File extension of the source files each extract_mode imports.
+EXTRACT_EXTENSIONS = {"java": ".java", "c": ".c", "python": ".py", "rust": ".rs"}
 def find_main_files(zip_ref, student_files,extract_mode):
     if extract_mode == "java":
         for file in student_files:
@@ -93,6 +103,13 @@ def find_main_files(zip_ref, student_files,extract_mode):
             with zip_ref.open(zip_path) as file:
                 if main_file := get_main_file_python(file):
                     return main_file + '.py', zip_path
+        return None, None
+    elif extract_mode == "rust":
+        for file in student_files:
+            zip_path = student_files[file]
+            with zip_ref.open(zip_path) as file:
+                if main_file := get_main_file_rust(file):
+                    return main_file + '.rs', zip_path
         return None, None
     else:
         print(f"invalid extract mode {extract_mode}")
@@ -158,7 +175,7 @@ def extract_zip(zip_name,test_id,group_name,extract_mode,test_config):
                     save_extra_tags(student_dir, extra_tags)
                     if new_name:
                         extract_from_zip(zip_ref,zip_path,f"{src_folder}/{new_name}")
-                        extract_program_files(zip_ref,student_files,src_folder,'.'+extract_mode,blocked_paths=[zip_path])
+                        extract_program_files(zip_ref,student_files,src_folder,EXTRACT_EXTENSIONS[extract_mode],blocked_paths=[zip_path])
                     else:
                         print(f"student {sub_id} no main {extract_mode} file found")
                 else:
@@ -190,9 +207,12 @@ def parse_bs_folder(name):
 
     # Parse "Sep 21, 2026 1151 PM" into a datetime.
     # %I%M reads "1151" as hour+minute with no colon; %p reads AM/PM.
+    # Brightspace drops the hour's leading zero ("105 PM" = 1:05 PM). Unpadded, strptime
+    # greedily reads that as hour 10 / minute 5, so zero-pad to 4 digits first.
+    digits, ampm = result['time'].split(' ')
     try:
         result['date_td'] = datetime.strptime(
-            f"{result['date']} {result['time']}", "%b %d, %Y %I%M %p"
+            f"{result['date']} {digits.zfill(4)} {ampm}", "%b %d, %Y %I%M %p"
         )
     except ValueError:
         result['date_td'] = None
@@ -210,65 +230,66 @@ def parse_bs_folder(name):
     return result
 def extract_zip_bs(zip_name,test_id,group_name,extract_mode,test_config):
     with zipfile.ZipFile(zip_name) as zip_ref:
+        # submissions[name_id][date_str] -> list of parsed zip entries for that attempt
         submissions = {}
         for name in zip_ref.namelist():
             folder = name.split('/')[0]
             p_folder = parse_bs_folder(folder)
             if not p_folder:
                 continue
+            if p_folder['date_td'] is None:
+                print(f"WARNING: could not parse submission date of '{folder}' - skipping '{name}'")
+                continue
             p_folder = p_folder | {"path": name}
-            name_id = p_folder['name_id']
-            sub_id = p_folder['date_str']
-            if name_id not in submissions:
-                submissions[name_id] = {}
-            if sub_id not in submissions[name_id]:
-                submissions[name_id][sub_id] = []
-            submissions[name_id][sub_id].append(p_folder)
-            submission = dict(sorted(submissions[name_id].items()))
+            submissions.setdefault(p_folder['name_id'], {}).setdefault(p_folder['date_str'], []).append(p_folder)
+
+        group_dir = f"code/{test_id}/{group_name}"
         for name_id in submissions:
-            canadate_subs = []
-            main_subs = []
-            for sub_id in submissions[name_id]:
-                files = submissions[name_id][sub_id]
-                student_files = {f['path'].split('/')[-1]:f['path'] for f in files}
-                new_name, zip_path = find_main_files(zip_ref, student_files, extract_mode)
-                if new_name:
-                    new_name = new_name.split('/')[-1]
-                    main_subs.append((files, student_files, new_name, zip_path, sub_id))
-                else:
-                    canadate_subs.append((files, student_files, new_name, zip_path, sub_id))
-            to_process = []
-            if len(main_subs) > 0:
-                to_process = [main_subs[-1]]
+            # Only the newest attempt is ever imported. date_str is "%Y-%m-%d %H-%M",
+            # so sorting the keys as strings sorts the attempts chronologically.
+            attempts = sorted(submissions[name_id].items())
+            sub_id, files = attempts[-1]
+            student_files = {f['path'].split('/')[-1]:f['path'] for f in files}
+            new_name, zip_path = find_main_files(zip_ref, student_files, extract_mode)
+            if len(attempts) > 1:
+                older = ", ".join(s for s, _ in attempts[:-1])
+                print(f"{name_id}: {len(attempts)} attempts, importing latest ({sub_id}), ignoring older ({older})")
+            if new_name:
+                new_name = new_name.split('/')[-1]
             else:
-                print(f"{name_id} is missing a main method in all of their submissions")
-                to_process = canadate_subs
-            for files, student_files, new_name, zip_path, sub_id in to_process:
-                student_dir = f"code/{test_id}/{group_name}/{name_id}_{sub_id}".replace(" ","")
-                src_folder = f"{student_dir}/src"
-                setup_directory(src_folder)
-                print(student_dir)
-                extra_tags = {}
-                for tag in ['name','date_str','name_id']:
-                    extra_tags[tag] = files[0][tag]
-                if new_name:
-                    extra_tags['main_program'] = ".".join(new_name.split(".")[:-1])
-                else:
-                    extra_tags['main_program'] = 'program'
-                if 'importer_tags' in test_config:
-                    for tag in test_config['importer_tags']:
-                        extra_tags[tag] = test_config['importer_tags'][tag]
-                save_extra_tags(student_dir, extra_tags)
-                save_notes(student_dir, f"{name_id}_{sub_id}")
-                if new_name:
-                    extract_from_zip(zip_ref,zip_path,f"{src_folder}/{new_name}")
-                    extract_program_files(zip_ref,student_files,src_folder,'.'+extract_mode,blocked_paths=[zip_path])
-                    main_set = True
-                    break
-                else:
-                    extract_program_files(zip_ref,student_files,src_folder,'',blocked_paths=[zip_path])
-# python importer.py import {test_id} {zip path} {java | c | python | all_files}
-# python importer.py brightspace {test_id} {group_id} {zip_path} {java | c | python | all_files}
+                print(f"WARNING: {name_id}: no main {extract_mode} file detected in latest attempt ({sub_id}) - "
+                      f"importing all of its files anyway; check it by hand")
+
+            student_dir = f"{group_dir}/{name_id}_{sub_id}".replace(" ","")
+            # Folders left over from importing an older export of this assignment would also be graded.
+            student_folder = student_dir.split('/')[-1]
+            if os.path.isdir(group_dir):
+                for existing in os.listdir(group_dir):
+                    if existing.startswith(f"{name_id}_") and existing != student_folder:
+                        print(f"WARNING: {name_id}: outdated folder {group_dir}/{existing} still exists and will be "
+                              f"graded too - remove it if {student_folder} supersedes it")
+            src_folder = f"{student_dir}/src"
+            setup_directory(src_folder)
+            print(student_dir)
+            extra_tags = {}
+            for tag in ['name','date_str','name_id']:
+                extra_tags[tag] = files[0][tag]
+            if new_name:
+                extra_tags['main_program'] = ".".join(new_name.split(".")[:-1])
+            else:
+                extra_tags['main_program'] = 'program'
+            if 'importer_tags' in test_config:
+                for tag in test_config['importer_tags']:
+                    extra_tags[tag] = test_config['importer_tags'][tag]
+            save_extra_tags(student_dir, extra_tags)
+            save_notes(student_dir, f"{name_id}_{sub_id}")
+            if new_name:
+                extract_from_zip(zip_ref,zip_path,f"{src_folder}/{new_name}")
+                extract_program_files(zip_ref,student_files,src_folder,EXTRACT_EXTENSIONS[extract_mode],blocked_paths=[zip_path])
+            else:
+                extract_program_files(zip_ref,student_files,src_folder,'')
+# python importer.py import {test_id} {zip path} {java | c | python | rust | all_files}
+# python importer.py brightspace {test_id} {group_id} {zip_path} {java | c | python | rust | all_files}
 command = sys.argv[1]
 if command == "import":
     test_id = sys.argv[2]

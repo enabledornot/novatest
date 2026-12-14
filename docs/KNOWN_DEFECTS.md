@@ -116,10 +116,11 @@ Status legend: 🔴 Open · 🟢 Fixed
   `importer_tags` in `test_config.json` is silently ignored; nothing from it
   ever reaches a submission's `tags.json`.
 
-## 🔴 D6 — Python `extract_mode` drops companion `.py` files
+## 🟢 D6 — Python `extract_mode` dropped companion `.py` files
 
-- **Where:** `importer.py`, `extract_zip` (`extract_program_files(..., '.'+extract_mode, ...)`)
-- **Status:** Open
+- **Where:** `importer.py`, `extract_zip` / `extract_zip_bs` (`extract_program_files(..., '.'+extract_mode, ...)`)
+- **Status:** Fixed — the extension now comes from an explicit
+  `EXTRACT_EXTENSIONS` map (`python` → `.py`, `rust` → `.rs`, …)
 - **Symptom:** for `extract_mode == "python"`, the extraction extension
   passed is `'.' + extract_mode` = `.python`, not `.py`.
 - **Impact:** only the single auto-detected entrypoint file (explicitly
@@ -150,6 +151,45 @@ Status legend: 🔴 Open · 🟢 Fixed
   doesn't error and doesn't no-op cleanly either — it silently adds a
   `{prefix}_mean` column filled entirely with `NaN` (pandas' `.mean()` over
   zero matched columns), which can look like a real result at a glance.
+
+## 🟢 D9 — Brightspace import could grade an outdated attempt
+
+- **Where:** `importer.py`, `extract_zip_bs`
+- **Status:** Fixed — only the newest attempt per student is imported, with
+  warnings for anything that needs a human look
+- **Symptom (three separate causes):**
+  1. The date sort was assigned to an unused variable (`submission = dict(sorted(...))`
+     instead of `submissions[name_id] = ...`), so "latest" actually meant
+     "last in zip listing order". An older attempt listed last in the zip was
+     graded with no warning.
+  2. The rule was "latest attempt *with a detectable main*", so a newer
+     attempt that failed detection (a Python syntax error, or Java written as
+     `static public void main` / with tabs) silently fell back to an older one.
+     If *no* attempt had a main, *every* attempt was imported and graded.
+  3. Folder names include the submission date, so re-importing a newer export
+     left the previous import's folder in place, and `novatest.py` grades every
+     folder under the group directory.
+- **Fix:** attempts are sorted by date and only the newest is imported. If it
+  has no detectable main it is still imported (all files), with a `WARNING`
+  line. Older attempts that were skipped are listed, and an existing folder
+  for the same student from an earlier import triggers a `WARNING` naming
+  it. That folder is not deleted automatically, since it may hold hand-written
+  `notes.txt`.
+- **Evidence:** a test zip with Alice's older attempt listed last now imports
+  her newer `Main.java`/`Helper.java`. Bob's newest attempt (undetectable
+  main) is imported with a warning instead of his older one.
+
+## 🟢 D10 — Brightspace times from 1:00–1:29 were misparsed
+
+- **Where:** `importer.py`, `parse_bs_folder`
+- **Status:** Fixed — the time digits are zero-padded to 4 before `strptime`
+- **Symptom:** Brightspace writes times without the hour's leading zero
+  (`105 PM`). `strptime("%I%M")` greedily reads that as hour `10`, minute `5`,
+  so 1:05 PM became 10:05 PM (`100 PM` → 22:00, `115 AM` → 11:05).
+- **Impact:** wrong submission dates in folder names/`tags.json`, and wrong
+  attempt ordering, so an earlier attempt could count as the newest.
+- **Evidence:** after the fix, `100 PM`→13-00, `105 PM`→13-05, `115 AM`→01-15,
+  `1151 PM`→23-51, `1200 AM`→00-00.
 
 ---
 
