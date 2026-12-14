@@ -13,6 +13,35 @@ def to_dct(row):
             new_data[key] = value
     return new_data
 
+def collapse_repeated_lines(text, limit=10):
+    # a line repeated more than `limit` times in a row becomes "LINE (x<count>)"
+    lines = text.split("\n")
+    result = []
+    i = 0
+    while i < len(lines):
+        j = i
+        while j < len(lines) and lines[j] == lines[i]:
+            j += 1
+        count = j - i
+        if count > limit:
+            result.append(f"LINE (x{count})")
+        else:
+            result.extend(lines[i:j])
+        i = j
+    return "\n".join(result)
+
+def load_output_files(test_id, group_id, sub_id):
+    # same location novatest.py reads from (fetch_notes); keys match the template
+    # naming, e.g. "compile.output" -> "compile_output"
+    output_dir = f"code/{test_id}/{group_id}/{sub_id}/output"
+    outputs = {}
+    if os.path.isdir(output_dir):
+        for file in os.listdir(output_dir):
+            if file.endswith('.output'):
+                with open(f"{output_dir}/{file}", "r") as f:
+                    outputs[file.replace('.', '_')] = collapse_repeated_lines(f.read())
+    return outputs
+
 # python template.py {CSV name} {template name (no ext)}
 
 csv_path = sys.argv[1]
@@ -37,6 +66,7 @@ for _, grade_data in grade_datas.iterrows():
     doc = DocxTemplate(f"templates/{template_name}.docx")
     dct_data = to_dct(grade_data)
     dct_data = {k.replace('.','_'): dct_data[k] for k in dct_data}
+    dct_data = dct_data | load_output_files(grade_data['test_id'], grade_data['group_id'], grade_data['sub_id'])
     doc.render(dct_data| {'sum': sum, 'avg': statistics.mean})
     file_name = f"{output_dir}/{grade_data['name_id']} ({grade_data['date_str']}).docx"
     if os.path.exists(file_name):

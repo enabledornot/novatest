@@ -5,6 +5,7 @@ import json
 import subprocess
 import threading
 import selectors
+import signal
 import time
 from tqdm import tqdm
 import shlex
@@ -45,25 +46,51 @@ def run_test(test):
         return run_drag_race_test(test)
     elif test['mode'] == "passout":
         return run_passout_test(test)
+    elif test['mode'] == "void":
+        return run_void_test(test)
 def run_command(command):
     command = inject_env(command)
     subprocess.run(command, shell=True)
+DEFAULT_TIMEOUT = 1  # seconds, used when a test has no "timeout" field
+TIMEOUT_MESSAGE = "timeout exceeded"
+def kill_process_tree(proc):
+    # processes are started in their own session (see start_new_session), so
+    # killing the group also stops children spawned by the shell
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (AttributeError, ProcessLookupError, PermissionError):
+        proc.kill()
+    proc.wait()
+def run_with_timeout(command, shell, test_input, timeout):
+    """Returns (stdout, timed_out). Kills the process tree if it exceeds timeout."""
+    proc = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        shell=shell,
+        start_new_session=True
+    )
+    try:
+        stdout, _ = proc.communicate(input=test_input, timeout=timeout)
+        return stdout, False
+    except subprocess.TimeoutExpired:
+        kill_process_tree(proc)
+        stdout, _ = proc.communicate()
+        return stdout, True
 def run_general_test(test):
     print(f"running test {test['test_name']}")
     command = inject_env(test['command'])
     test_input = get_test_file(test['test_id'],'input')
-    result = subprocess.run(
-        command,
-        input=test_input,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        shell=True
-    )
+    stdout, timed_out = run_with_timeout(command, True, test_input, test['timeout'])
     with open(f"{test_output_path}/{test['test_id']}.output","w") as f:
-        f.write(result.stdout)
+        f.write(f"{stdout}\n{TIMEOUT_MESSAGE}" if timed_out else stdout)
+    if timed_out:
+        print(f"TEST {test['test_id']} TIMEOUT")
+        return test['fail_value']
     test_output = get_test_file(test['test_id'],'output')
-    if compare_io(test_output, result.stdout):
+    if compare_io(test_output, stdout):
         # write_to_log(f"TEST {test['test_id'] } SUCCESS")
         print(f"TEST {test['test_id'] } SUCCESS")
         return test['success_value']
@@ -75,19 +102,24 @@ def run_passout_test(test):
     print(f"running test {test['test_name']}")
     command = inject_env(test['command']).split(" ")
     test_input = get_test_file(test['test_id'],'input')
-    result = subprocess.run(
-        command,
-        input=test_input,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True
-    )
+    stdout, timed_out = run_with_timeout(command, False, test_input, test['timeout'])
+    if timed_out:
+        print(f"TEST {test['test_id']} TIMEOUT")
     test_output_file_path = f"{test_output_path}/{test['test_id']}.output"
     with open(test_output_file_path,"w") as f:
-        f.write(result.stdout)
+        f.write(f"{stdout}\n{TIMEOUT_MESSAGE}" if timed_out else stdout)
     with open(test_output_file_path, "r") as f:
         test_output = f.read().replace("\n","")
     return test_output
+def run_void_test(test):
+    # same as passout, but the output is discarded and nothing is returned
+    print(f"running test {test['test_name']}")
+    command = inject_env(test['command']).split(" ")
+    test_input = get_test_file(test['test_id'],'input')
+    _, timed_out = run_with_timeout(command, False, test_input, test['timeout'])
+    if timed_out:
+        print(f"TEST {test['test_id']} TIMEOUT")
+    return None
 bytes_written = 0
 bytes_received = 0
 captured_output = bytearray()
@@ -95,11 +127,15 @@ OUTPUT_CAPTURE_LIMIT = 1000
 def feeder_thread(proc_stdin, data, count):
     global bytes_written
     write_amnt = len(data)
-    for _ in range(count):
-        proc_stdin.write(data)
-        proc_stdin.flush()
-        bytes_written += write_amnt
-    proc_stdin.close()
+    try:
+        for _ in range(count):
+            proc_stdin.write(data)
+            proc_stdin.flush()
+            bytes_written += write_amnt
+        proc_stdin.close()
+    except BrokenPipeError:
+        # the process was killed on timeout; nothing left to feed
+        pass
 def counter_thread(proc_stdout):
     global bytes_received, captured_output
     while True:
@@ -120,7 +156,8 @@ def run_drag_race_test(test):
         command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        bufsize=0
+        bufsize=0,
+        start_new_session=True
     )
     bytes_written = 0
     bytes_received = 0
@@ -129,9 +166,13 @@ def run_drag_race_test(test):
     t_cntr = threading.Thread(target=counter_thread, args=(proc.stdout,), daemon=True)
     t_cntr.start()
     start = time.perf_counter()
+    deadline = start + test['timeout']
     t_feed.start()
-    t_feed.join()
-    t_cntr.join(timeout=test['timeout'])
+    t_feed.join(timeout=max(0, deadline - time.perf_counter()))
+    t_cntr.join(timeout=max(0, deadline - time.perf_counter()))
+    timed_out = t_feed.is_alive() or t_cntr.is_alive()
+    if timed_out:
+        kill_process_tree(proc)
     # sel = selectors.DefaultSelector()
     # sel.register(proc.stdout, selectors.EVENT_READ, data='stdout')
     # sel.register(proc.stdin, selectors.EVENT_READ, data='stdin')
@@ -164,7 +205,7 @@ def run_drag_race_test(test):
     # print(len(get_test_file(test['test_id'],'output')))
     expected_bytes = len(get_test_file(test['test_id'],'output')) * test['repeat_amount']
     error_note = None
-    if t_cntr.is_alive():
+    if timed_out:
         error_note = f"TIMEOUT: received {bytes_received}/{expected_bytes} bytes within {test['timeout']}s"
     else:
         returncode = proc.poll()
@@ -178,6 +219,8 @@ def run_drag_race_test(test):
         output_text = "..."
     if error_note:
         output_text = f"{output_text}\n\n[ERROR: {error_note}]"
+    if timed_out:
+        output_text = f"{output_text}\n{TIMEOUT_MESSAGE}"
     with open(f"{test_output_path}/{test['test_id']}.output","w") as f:
         f.write(output_text)
     if error_note:
@@ -214,6 +257,8 @@ if __name__ == "__main__":
             test['success_value'] = "SUCCESS"
         if 'fail_value' not in test:
             test['fail_value'] = "FAIL"
+        if 'timeout' not in test:
+            test['timeout'] = DEFAULT_TIMEOUT
         if ('pass_previous' not in test or test['pass_previous'] == False) or (test['pass_previous'] and passed_previous):
             test_result = run_test(test)
             results["test_results"][test["test_id"]] = test_result

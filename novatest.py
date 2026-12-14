@@ -31,7 +31,6 @@ def fetch_additional_tags(test_path):
     return {}
 def fetch_notes(test_path):
     notes_path = f"{test_path}/notes.txt"
-    output_files = f"{test_path}/output"
     result = {}
     if os.path.exists(notes_path):
         with open(notes_path,"r") as f:
@@ -40,11 +39,6 @@ def fetch_notes(test_path):
             result = {
                 "notes": red
             }
-    if os.path.exists(output_files):
-        for file in os.listdir(output_files):
-            if file.endswith('.output'):
-                with open(f"{output_files}/{file}","r") as f:
-                    result[file] = f.read()
     return result
 def fetch_all_additional_tags(test_id, group_id, sub_ids):
     submission_path = f"code/{test_id}/{group_id}"

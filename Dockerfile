@@ -1,7 +1,7 @@
 FROM eclipse-temurin:21-jdk-noble
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-venv ca-certificates curl build-essential \
+    python3 python3-venv ca-certificates curl build-essential valgrind \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 ENV VIRTUAL_ENV=/opt/venv
