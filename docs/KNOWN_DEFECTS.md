@@ -155,8 +155,8 @@ Status legend: 🔴 Open · 🟢 Fixed
 ## 🟢 D9 — Brightspace import could grade an outdated attempt
 
 - **Where:** `importer.py`, `extract_zip_bs`
-- **Status:** Fixed — only the newest attempt per student is imported, with
-  warnings for anything that needs a human look
+- **Status:** Fixed — the newest attempt *that contains source code* is
+  imported, with warnings for anything that needs a human look
 - **Symptom (three separate causes):**
   1. The date sort was assigned to an unused variable (`submission = dict(sorted(...))`
      instead of `submissions[name_id] = ...`), so "latest" actually meant
@@ -169,15 +169,21 @@ Status legend: 🔴 Open · 🟢 Fixed
   3. Folder names include the submission date, so re-importing a newer export
      left the previous import's folder in place, and `novatest.py` grades every
      folder under the group directory.
-- **Fix:** attempts are sorted by date and only the newest is imported. If it
-  has no detectable main it is still imported (all files), with a `WARNING`
-  line. Older attempts that were skipped are listed, and an existing folder
-  for the same student from an earlier import triggers a `WARNING` naming
-  it. That folder is not deleted automatically, since it may hold hand-written
-  `notes.txt`.
-- **Evidence:** a test zip with Alice's older attempt listed last now imports
-  her newer `Main.java`/`Helper.java`. Bob's newest attempt (undetectable
-  main) is imported with a warning instead of his older one.
+- **Fix:** attempts are sorted by date. The attempt imported is the newest one
+  containing at least one source file for the `extract_mode` (e.g. any
+  `.java`). Attempts with no code at all, typically a separately uploaded
+  report, are skipped, so code + report as two attempts in either order
+  imports the code. A newer code attempt still beats an older one even if its
+  main can't be detected; it's imported (all files) with a `WARNING` line. If
+  no attempt contains code, the newest is imported with a `WARNING`. Skipped
+  attempts are listed, and an existing folder for the same student from an
+  earlier import triggers a `WARNING` naming it. That folder is not deleted
+  automatically, since it may hold hand-written `notes.txt`.
+- **Evidence:** a test zip covering code-then-report, report-then-code,
+  old-working-code then newer-undetectable-code then report, and report-only
+  imports, respectively: the code, the code, the newer code (with a warning),
+  and the report (with a warning). An older attempt listed last in the zip is
+  no longer chosen.
 
 ## 🟢 D10 — Brightspace times from 1:00–1:29 were misparsed
 

@@ -340,7 +340,7 @@ Quick index (`D#` refers to that file):
 | D6 | **Fixed** | Python `extract_mode` in `importer.py` used to extract only the single auto-detected entrypoint file, never companion `.py` files. |
 | D7 | Open, minor | The single-submission CSV (`test {group_id} {sub_id}`) is missing `index=False`, unlike the multi-submission CSV. |
 | D8 | Open, minor | `mean_values` without `repeat_count` silently produces an all-`NaN` column instead of erroring. |
-| D9 | **Fixed** | `importer.py brightspace` could grade an outdated attempt: attempts were never actually sorted by date, a newer attempt with no detectable main fell back to an older one, and leftover folders from earlier imports were graded silently. |
+| D9 | **Fixed** | `importer.py brightspace` could grade an outdated attempt: attempts were never actually sorted by date, a newer attempt with no detectable main fell back to an older one, and leftover folders from earlier imports were graded silently. Now imports the newest attempt containing code (report-only attempts are skipped). |
 | D10 | **Fixed** | `importer.py brightspace` misread submission times from 1:00–1:29 (e.g. `105 PM` as 10:05 PM), corrupting attempt ordering. |
 
 Plus a few things that are working as coded rather than defects (no command

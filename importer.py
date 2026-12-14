@@ -245,19 +245,28 @@ def extract_zip_bs(zip_name,test_id,group_name,extract_mode,test_config):
 
         group_dir = f"code/{test_id}/{group_name}"
         for name_id in submissions:
-            # Only the newest attempt is ever imported. date_str is "%Y-%m-%d %H-%M",
-            # so sorting the keys as strings sorts the attempts chronologically.
+            # Import the newest attempt that contains source code. Students often submit code and
+            # a report (PDF/docx) as separate attempts, so code-free attempts are skipped. A newer
+            # code attempt always beats an older one, even if its main can't be detected, so
+            # outdated code is never graded in its place. date_str is "%Y-%m-%d %H-%M", so
+            # sorting the keys as strings sorts the attempts chronologically.
             attempts = sorted(submissions[name_id].items())
-            sub_id, files = attempts[-1]
+            ext = EXTRACT_EXTENSIONS[extract_mode]
+            code_attempts = [a for a in attempts if any(f['path'].endswith(ext) for f in a[1])]
+            if code_attempts:
+                sub_id, files = code_attempts[-1]
+            else:
+                sub_id, files = attempts[-1]
+                print(f"WARNING: {name_id}: no {ext} files in any attempt - importing latest ({sub_id}); check it by hand")
             student_files = {f['path'].split('/')[-1]:f['path'] for f in files}
             new_name, zip_path = find_main_files(zip_ref, student_files, extract_mode)
             if len(attempts) > 1:
-                older = ", ".join(s for s, _ in attempts[:-1])
-                print(f"{name_id}: {len(attempts)} attempts, importing latest ({sub_id}), ignoring older ({older})")
+                others = ", ".join(s for s, _ in attempts if s != sub_id)
+                print(f"{name_id}: {len(attempts)} attempts, importing latest with code ({sub_id}), ignoring ({others})")
             if new_name:
                 new_name = new_name.split('/')[-1]
-            else:
-                print(f"WARNING: {name_id}: no main {extract_mode} file detected in latest attempt ({sub_id}) - "
+            elif code_attempts:
+                print(f"WARNING: {name_id}: no main {extract_mode} file detected in latest code attempt ({sub_id}) - "
                       f"importing all of its files anyway; check it by hand")
 
             student_dir = f"{group_dir}/{name_id}_{sub_id}".replace(" ","")
