@@ -154,6 +154,11 @@ layout.
     files too (so `mod foo;` resolves to a sibling `foo.rs`). Compile with
     e.g. `rustc /source/program.rs -o program`. The grading container has no
     network, so crates.io dependencies aren't available.
+  - Brightspace only (`java`/`c`/`rust`, not `python`): an attempt with no
+    source file still counts as a code attempt if it has a `.txt` file with a
+    detectable main (code pasted into a text file). That file becomes the
+    main program, and a `NOTE` line is printed. The log lists the file names
+    in every attempt it skips, so you can confirm they're reports.
   - `all_files` — skips entry-point detection, dumps everything flat into
     `code/{assignment_id}/{group_id}/{sub_id}/` (no `src/` subfolder — though
     an empty, unused `src/` still gets created alongside it as a harmless

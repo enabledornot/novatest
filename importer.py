@@ -82,6 +82,19 @@ def get_main_file_rust(file):
         return
 # File extension of the source files each extract_mode imports.
 EXTRACT_EXTENSIONS = {"java": ".java", "c": ".c", "python": ".py", "rust": ".rs"}
+# Students sometimes paste code into a text file instead of submitting a source file.
+TEXT_CODE_EXTENSIONS = (".txt",)
+def attempt_has_code(zip_ref, files, extract_mode):
+    """True if an attempt has a source file for extract_mode, or a text file containing a
+    detectable main. Not done for python: nearly any line of prose 'compiles' as Python."""
+    ext = EXTRACT_EXTENSIONS[extract_mode]
+    if any(f['path'].endswith(ext) for f in files):
+        return True
+    if extract_mode == "python":
+        return False
+    text_files = {f['path'].split('/')[-1]: f['path'] for f in files
+                  if f['path'].lower().endswith(TEXT_CODE_EXTENSIONS)}
+    return bool(text_files) and find_main_files(zip_ref, text_files, extract_mode)[0] is not None
 def find_main_files(zip_ref, student_files,extract_mode):
     if extract_mode == "java":
         for file in student_files:
@@ -252,17 +265,25 @@ def extract_zip_bs(zip_name,test_id,group_name,extract_mode,test_config):
             # sorting the keys as strings sorts the attempts chronologically.
             attempts = sorted(submissions[name_id].items())
             ext = EXTRACT_EXTENSIONS[extract_mode]
-            code_attempts = [a for a in attempts if any(f['path'].endswith(ext) for f in a[1])]
+            code_attempts = [a for a in attempts if attempt_has_code(zip_ref, a[1], extract_mode)]
             if code_attempts:
                 sub_id, files = code_attempts[-1]
             else:
                 sub_id, files = attempts[-1]
-                print(f"WARNING: {name_id}: no {ext} files in any attempt - importing latest ({sub_id}); check it by hand")
-            student_files = {f['path'].split('/')[-1]:f['path'] for f in files}
+                print(f"WARNING: {name_id}: no {ext} files (or code in a text file) in any attempt - "
+                      f"importing latest ({sub_id}); check it by hand")
+            # Real source files first, so a main in a .rs/.java/... file wins over one in a .txt.
+            ordered = sorted(files, key=lambda f: not f['path'].endswith(ext))
+            student_files = {f['path'].split('/')[-1]:f['path'] for f in ordered}
             new_name, zip_path = find_main_files(zip_ref, student_files, extract_mode)
             if len(attempts) > 1:
-                others = ", ".join(s for s, _ in attempts if s != sub_id)
-                print(f"{name_id}: {len(attempts)} attempts, importing latest with code ({sub_id}), ignoring ({others})")
+                print(f"{name_id}: {len(attempts)} attempts, importing latest with code ({sub_id})")
+                for s, f_list in attempts:
+                    if s != sub_id:
+                        names = ", ".join(f['path'].split('/')[-1] for f in f_list)
+                        print(f"    ignoring {s}: {names}")
+            if zip_path and not zip_path.endswith(ext):
+                print(f"NOTE: {name_id}: main program taken from text file {zip_path.split('/')[-1]}")
             if new_name:
                 new_name = new_name.split('/')[-1]
             elif code_attempts:
