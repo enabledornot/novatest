@@ -42,6 +42,24 @@ def load_output_files(test_id, group_id, sub_id):
                     outputs[file.replace('.', '_')] = collapse_repeated_lines(f.read())
     return outputs
 
+def add_avg_datapoints(data):
+    avg_pts = {}
+    for d in data:
+        dsplit = d.split("_")
+        try:
+            num = int(dsplit[-1])
+            el = "_".join(dsplit[:-1])
+        except:
+            continue
+        if el not in avg_pts:
+            avg_pts[el] = []
+        avg_pts[el].append(data[d])
+    for p in avg_pts:
+        try:
+            data[f'{p}_avg'] = statistics.mean(avg_pts[p])
+        except:
+            continue
+
 # python template.py {CSV name} {template name (no ext)}
 
 csv_path = sys.argv[1]
@@ -67,7 +85,8 @@ for _, grade_data in grade_datas.iterrows():
     dct_data = to_dct(grade_data)
     dct_data = {k.replace('.','_'): dct_data[k] for k in dct_data}
     dct_data = dct_data | load_output_files(grade_data['test_id'], grade_data['group_id'], grade_data['sub_id'])
-    doc.render(dct_data| {'sum': sum, 'avg': statistics.mean})
+    add_avg_datapoints(dct_data)
+    doc.render(dct_data| {'sum': sum, 'avg': statistics.mean, 'type': type})
     file_name = f"{output_dir}/{grade_data['name_id']} ({grade_data['date_str']}).docx"
     if os.path.exists(file_name):
         os.remove(file_name)
